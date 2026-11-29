@@ -27,12 +27,18 @@ with tempfile.TemporaryDirectory(prefix='ego-app-test-') as temporary:
     for name in ['rgb.png', 'depth.png']:
         png(root / name, name.startswith('depth'))
     association = root / 'associations.txt'
-    association.write_text('1.0 rgb.png 1.0 depth.png\n1.1 rgb.png 1.1 depth.png\n')
+    association.write_text('1.0 rgb.png 1.020 depth.png\n1.120 rgb.png 1.100 depth.png\n')
     output = root / 'output'
     args = [str(binary), '--vocabulary', str(root / 'vocabulary'), '--camera', str(camera), '--map-config', str(map_config), '--output', str(output), '--dataset', str(root), '--check', '--no-viewer']
     result = subprocess.run(args, capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not output.exists(), 'check created output'
+    good_association = association.read_text()
+    association.write_text(good_association.replace('1.020', '1.020001'))
+    result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 2, '20.001 ms skew passed preflight: ' + result.stdout + result.stderr
+    assert not output.exists()
+    association.write_text(good_association)
     good_map = map_config.read_text()
     map_config.write_text(good_map.replace('p_max: 0.97', 'p_max: 0.4'))
     result = subprocess.run(args, capture_output=True, text=True, timeout=15)

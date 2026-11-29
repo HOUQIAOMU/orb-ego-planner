@@ -12,7 +12,9 @@
 
 namespace orb_live {
 
-inline constexpr std::uint64_t kMaxRgbdPairSkewUs = 10'000;
+inline constexpr std::uint64_t kMaxRgbdPairSkewUs = 20'000;
+// Allow roundoff when subtracting timestamps represented as double seconds.
+inline constexpr double kMaxRgbdPairSkewSec = kMaxRgbdPairSkewUs * 1e-6 + 1e-8;
 
 // SDK v1 can emit incomplete or reused frame sets when FrameSync is unavailable.
 // A rejected candidate must leave both frames available for a later pairing.

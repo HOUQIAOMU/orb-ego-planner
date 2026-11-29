@@ -175,12 +175,12 @@ class OrbbecBackend final : public CaptureBackend {
     }
 
     // Device timestamps for the two streams are not comparable on this camera.
-    const auto color_us = color->systemTimeStampUs();
-    const auto depth_us = depth->systemTimeStampUs();
+    const auto color_us = color->systemTimeStampUs(); //彩色时间戳
+    const auto depth_us = depth->systemTimeStampUs(); //深度时间戳
     const auto color_index = color->index();
     const auto depth_index = depth->index();
     if (!pair_gate_.accept(color_index, color_us, depth_index, depth_us)) {
-      const auto skew = color_us >= depth_us ? color_us - depth_us : depth_us - color_us;
+      const auto skew = color_us >= depth_us ? color_us - depth_us : depth_us - color_us; //color和depth时间差
       if (color_us && depth_us && skew > orb_live::kMaxRgbdPairSkewUs) {
         ++misses_.skew_rejected;
         if (misses_.skew_rejected == 1) misses_.min_skew_us = skew;

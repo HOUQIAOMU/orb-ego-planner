@@ -1,3 +1,9 @@
+/*
+核心工作是取一对 RGB-D 图像，让 ORB-SLAM3 计算这帧的位姿，
+确认位姿确实属于这帧，再把深度和位姿交给体素建图线程。
+它还负责启动、限频、统计、规划和显示的接线，以及退出时保存地图。
+*/
+
 #include <ego_occupancy/io.h>
 #include <ego_occupancy/options.h>
 #include <ego_occupancy/worker.h>
@@ -33,6 +39,7 @@
 #include "System.h"
 #include "live_dispatch.h"
 #include "live_source.h"
+#include "orb_live_common.h"
 
 namespace fs = std::filesystem;
 using namespace ego_occupancy;
@@ -92,7 +99,7 @@ std::vector<Input> LoadSequence(const Options& options, const CameraModel& camer
     if (!(stream >> input.color_sec >> color_name >> input.depth_sec >> depth_name) ||
         (stream >> extra) || !std::isfinite(input.color_sec) || !std::isfinite(input.depth_sec) ||
         input.color_sec <= previous_color || input.depth_sec <= previous_depth ||
-        std::abs(input.color_sec - input.depth_sec) > 0.010) {
+        std::abs(input.color_sec - input.depth_sec) > orb_live::kMaxRgbdPairSkewSec) {
       throw std::invalid_argument("invalid/unpaired/nonmonotonic RGB-D association");
     }
 

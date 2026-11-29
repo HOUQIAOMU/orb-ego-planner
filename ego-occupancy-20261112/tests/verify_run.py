@@ -8,6 +8,9 @@ import math
 from pathlib import Path
 import struct
 
+# Match the runtime limit and its roundoff allowance for double timestamps.
+MAX_RGBD_PAIR_SKEW_SEC = 0.020 + 1e-8
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('run', type=Path)
 parser.add_argument('--source-rgbd', type=Path)
@@ -41,7 +44,7 @@ for i, (frame, association) in enumerate(zip(frames, associations)):
     ct, color, dt, depth = association
     ct, dt = float(ct), float(dt)
     assert math.isfinite(ct) and math.isfinite(dt) and ct > previous_color and dt > previous_depth
-    assert abs(ct - dt) <= .010
+    assert abs(ct - dt) <= MAX_RGBD_PAIR_SKEW_SEC
     assert int(frame['index']) == i and abs(ct - float(frame['color_timestamp_sec'])) < 1e-8 and abs(dt - float(frame['depth_timestamp_sec'])) < 1e-8
     assert frame['color_domain'] == frame['depth_domain'] == frames[0]['color_domain']
     for name, bits, kind in [(color, 8, 2), (depth, 16, 0)]:
@@ -74,7 +77,7 @@ for pose in poses:
     color, depth = float(pose['timestamp_sec']), float(pose['depth_timestamp_sec'])
     if sparse_live:
         assert (math.isfinite(color) and math.isfinite(depth) and color > previous_pose_color
-                and depth > previous_pose_depth and abs(color - depth) <= .01000001)
+                and depth > previous_pose_depth and abs(color - depth) <= MAX_RGBD_PAIR_SKEW_SEC)
         previous_pose_color, previous_pose_depth = color, depth
         slot = bisect_left(recorded_color, color)
         candidates = range(max(0, slot - 1), min(len(frames), slot + 1))

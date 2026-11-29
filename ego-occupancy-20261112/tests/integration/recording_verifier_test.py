@@ -15,7 +15,7 @@ def rows(path, header, data):
         writer.writerows(data)
 
 
-def make_run(root, sampled, depth_offset=0):
+def make_run(root, sampled, depth_offset, recorded_depth_offset):
     rgbd = root / "rgbd"
     rgbd.mkdir(parents=True)
     (root / "summary.yml").write_text(
@@ -39,8 +39,9 @@ def make_run(root, sampled, depth_offset=0):
         for subdir, bits, kind in (("rgb", 8, 2), ("depth", 16, 0)):
             header = b"\x89PNG\r\n\x1a\n" + bytes(8) + struct.pack(">IIBB", 2, 2, bits, kind)
             (rgbd / subdir / name).write_bytes(header)
-        associations.append(f"{stamp} rgb/{name} {stamp} depth/{name}\n")
-        frames.append((index, stamp, stamp, 1, 1))
+        depth_stamp = stamp + recorded_depth_offset if stamp == 10.7 else stamp
+        associations.append(f"{stamp} rgb/{name} {depth_stamp} depth/{name}\n")
+        frames.append((index, stamp, depth_stamp, 1, 1))
     (rgbd / "associations.txt").write_text("".join(associations))
     rows(rgbd / "frames.csv", ("index", "color_timestamp_sec", "depth_timestamp_sec", "color_domain", "depth_domain"),
          frames)
@@ -48,10 +49,16 @@ def make_run(root, sampled, depth_offset=0):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for name, stamps, offset, expected in (("sampled", [10, 10.7], 0, 0),
-                                           ("disabled", [], 0, 0),
-                                           ("wrong-depth", [10, 10.7], .003, 1)):
+    for name, stamps, offset, recorded_offset, expected in (
+        ("sampled", [10, 10.7], 0, 0, 0),
+        ("disabled", [], 0, 0, 0),
+        ("wrong-depth", [10, 10.7], .003, 0, 1),
+        ("recorded-at-limit", [10, 10.7], .020, .020, 0),
+        ("recorded-over-limit", [10, 10.7], .020001, .020001, 1),
+        ("unrecorded-at-limit", [], .020, 0, 0),
+        ("unrecorded-over-limit", [], .020001, 0, 1),
+    ):
         run = root / name
-        make_run(run, stamps, offset)
+        make_run(run, stamps, offset, recorded_offset)
         result = subprocess.run([sys.executable, str(verifier), str(run)], capture_output=True, text=True)
-        assert result.returncode == expected, result.stderr
+        assert result.returncode == expected, (name, result.stderr)

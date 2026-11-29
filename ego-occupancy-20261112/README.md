@@ -60,7 +60,7 @@ v1 管线做软件 D2C，后端将彩色图校正到同一无畸变网格，再�
 `RGBD.DepthMapFactor = 1000 / getValueScale()`，以最终对齐帧的毫米/原始单位为准。
 
 SV1301S_U3 的两路设备时钟不可直接比较，且不支持 SDK FrameSync。
-后端使用 SDK 报告的主机接收时间，只接收时差不超过 10 ms 的新帧对。
+后端使用 SDK 报告的主机接收时间，只接收时差不超过 20 ms 的新帧对。
 接收时间不能证明曝光同步，实际时差和配对率需要上板检查。
 连接多台 Orbbec 时使用 `--serial`。 `--check` 只做配置预检，不打开设备。
 定位 RGB-D 时间配对时，可在在线脚本加 `--orbbec-timing`。终端和 `run.log` 会逐组输出 `ORBBEC_TIMING`，

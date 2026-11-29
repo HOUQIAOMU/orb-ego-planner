@@ -109,7 +109,10 @@ struct LiveSource::Impl {
   void CaptureLoop() {
     try {
       // 主逻辑
-      orb_live::TimestampGuard timestamps(orb_live::kMaxRgbdPairSkewUs * 1e-6);
+      const double max_pair_skew_sec = options.camera_backend == CameraBackend::Orbbec
+                                           ? orb_live::kMaxRgbdPairSkewSec
+                                           : 0.010;
+      orb_live::TimestampGuard timestamps(max_pair_skew_sec);
       int warmup = options.warmup;
       std::uint64_t previous_color = 0;
       std::uint64_t previous_depth = 0;
