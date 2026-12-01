@@ -33,6 +33,14 @@ with tempfile.TemporaryDirectory(prefix='ego-app-test-') as temporary:
     result = subprocess.run(args, capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not output.exists(), 'check created output'
+    odometry = root / 'odometry.yaml'
+    odometry.write_text('%YAML:1.0\nmax_plausible_speed_mps: 4.0\n')
+    odometry_args = args + ['--odometry-config', str(odometry)]
+    result = subprocess.run(odometry_args, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0 and not output.exists(), result.stdout + result.stderr
+    odometry.write_text('%YAML:1.0\nmax_plausible_speed_mps: 0.0\n')
+    result = subprocess.run(odometry_args, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 2 and 'speed bound' in result.stderr, result.stdout + result.stderr
     good_association = association.read_text()
     association.write_text(good_association.replace('1.020', '1.020001'))
     result = subprocess.run(args, capture_output=True, text=True, timeout=15)

@@ -1,0 +1,11 @@
+%YAML:1.0
+# Level forward-facing camera. Body X forward, Y left, Z up, at the camera origin.
+# Replace the rotation and translation with actual installation calibration for flight.
+max_plausible_speed_mps: 4.0 #跳变速度阈值
+filter_time_constant_sec: 0.1
+max_sample_gap_sec: 0.5 # 相邻有效基准帧间隔超过此值，触发 SampleGap，重新建立估速基准。
+roll_deg: 0.0
+pitch_deg: 0.0
+T_C_B: [0., -1., 0., 0., 0., 0., -1., 0., 1., 0., 0., 0., 0., 0., 0., 1.]
+
+# T_W_B = T_W_C * T_C_B;

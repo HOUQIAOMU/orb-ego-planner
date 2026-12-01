@@ -1,6 +1,6 @@
 # EGO 占据建图与无 ROS 规划
 
-本项目在 RK3576 上使用 Orbbec 或 D435i、ORB-SLAM3 和同进程占据地图，提供实时／回放建图、地图保存加载、离线 A* 与 B 样条规划，以及固定起终点的在线静态轨迹预览。控制器、移动起点连续规划和主动探索不在当前交付范围内。
+本项目在 RK3576 上使用 Orbbec 或 D435i、ORB-SLAM3 和同进程占据地图，提供实时／回放建图、地图保存加载、离线 A* 与 B 样条规划，以及静态探针和实测里程计起点的轨迹预览。
 
 工程位置：`/home/lckfb/orb-slam3/ego-occupancy-20261112`。父项目 `scripts/` 提供板端入口，在线建图脚本的实现保存在本工程的 `scripts/run_ego_occupancy.sh`。
 
@@ -32,6 +32,26 @@ bash scripts/run_ego_planner_validation.sh
 ```
 
 `build_ego_online_static.sh` 是完整构建加 CTest 的兼容入口。完整构建和在线预览共用 `build/release/bin/ego-rgbd-map`；普通建图不传规划参数时不启用在线规划。
+
+## 无 IMU 里程计与实测起点
+
+启动脚本默认加载 config/odometry-front-camera.yaml，普通建图和静态规划均更新并记录 odometry.csv。默认机体参考轴为前、左、上，可用 --odometry-config 指定其他安装外参。
+
+从水平、前视姿态初始化 ORB。以下配置将规划轴设为前、左、上，里程计、地图和显示共用该坐标系。
+
+```bash
+bash scripts/run_ego_occupancy.sh \
+  --planning-config ego-occupancy-20261112/config/planning.yaml \
+  --plan-start odometry
+```
+
+按 `P` 从最新同源有效的机体位置和线速度生成轨迹预览。局部目标仍取相机光轴前方 `--probe-goal-m` 处。
+单独传 `--odometry-config` 可在建图或无界面回放中更新里程计并输出 `odometry.csv`。
+手持配置使用相机光学原点。机体配置需填写经标定的 `T_C_B` 和实测运动包络对应的 `max_plausible_speed_mps`。
+若希望四元数按前、左、上的机体轴表达，水平前视相机可使用 `config/odometry-front-camera.yaml`。
+该样例将机体参考点放在相机原点，实际无人机需替换安装外参。原 `odometry-handheld.yaml` 的四元数按光学轴表达。
+启用里程计配置时，三维视图以规划世界 `+Z` 为上方向。黄色视锥及其局部红绿蓝轴分别表示相机光学 `X/Y/Z`。
+同源跳变时废弃旧地图快照和轨迹候选。恢复后检查新地图和速度均有效再触发规划。
 
 ## 实时相机后端
 
@@ -149,6 +169,6 @@ EGO_TEST_DESKTOP=1 DISPLAY=:0 ctest --test-dir build/release --output-on-failure
 - `config/tasks/example_gate.yaml`：合成地图中的示例，不直接用于实机。
 - 运行时打印 `DATA_DIR` 和 `RUN_DIR`；数据与轨迹保存在父项目 `data`，运行和构建日志保存在父项目 `logs`。
 - 在线任务冻结起终点，地图变化触发复核，确认碰撞后重算；输入失效会撤销任务。没有控制器执行闭环或主动探索。
-- RGB-D局部地图沿初始相机光学坐标轴，不可直接把Z解释为重力高度。
+- 默认 RGB-D 地图沿初始相机光学轴。启用里程计配置时，规划系的竖直方向由水平初始化和配置中的安装补偿决定。
 
 开发与验收见 [目录迁移记录](docs/layout-migration-2026-11-16.md)、[在线静态实验](docs/online-static-experiment-2026-11-16.md)。历史文档中的旧路径保留为开发记录，当前路径以本README与迁移清单为准。

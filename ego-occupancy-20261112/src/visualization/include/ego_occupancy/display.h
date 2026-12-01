@@ -13,6 +13,7 @@
 namespace ego_occupancy {
 
 struct DisplaySettings {
+  bool world_z_up = false;
   std::function<PlanningLayer()> planning_layer;
   std::function<void()> trigger_planning;
   std::function<void()> clear_planning;

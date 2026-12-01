@@ -1,0 +1,9 @@
+%YAML:1.0
+# Replay example. Set the speed bound and T_C_B for the actual platform before flight.
+max_plausible_speed_mps: 4.0
+filter_time_constant_sec: 0.1
+max_sample_gap_sec: 0.5
+roll_deg: 0.0
+pitch_deg: 0.0
+# Handheld: use the camera optical origin and axes as the body reference.
+T_C_B: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]

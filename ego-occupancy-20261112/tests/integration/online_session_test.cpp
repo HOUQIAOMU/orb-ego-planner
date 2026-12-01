@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "online_planning_session.h"
+#include "odometry_frame.h"
 #include "test_support.h"
 using namespace ego_planner;
 using namespace planning_test;
@@ -77,6 +78,65 @@ int main() {
     CHECK(!broken.layer().ready);
     CHECK(!broken.trigger());
     broken.stop();
+    ego_odometry::OdometryConfig odometry_config;
+    odometry_config.max_plausible_speed_mps = 4.0;
+    app::OdometryFrameAdapter frames(odometry_config, 0, 0);
+    const auto initial = frames.update(record, 1., 30, Clock::now());
+    CHECK(initial.verified && initial.odometry && !initial.odometry->velocity_valid);
+    const Eigen::Map<const Eigen::Matrix4f> world(initial.pose.T_world_camera.data());
+    CHECK((world.block<3, 1>(0, 2).isApprox(Eigen::Vector3f::UnitX())));
+    CHECK((world.block<3, 1>(0, 1).isApprox(-Eigen::Vector3f::UnitZ())));
+
+    // Existing free corridor is along +Z. Point the aligned camera down the corridor.
+    const Eigen::Matrix4f inverse_world = world.transpose();
+    ego_pose_bridge::BeginFrame(1.1);
+    ego_pose_bridge::Capture(2, 1.1, &identity, inverse_world.data(), 2, true);
+    const auto reoriented = frames.update(ego_pose_bridge::Last(), 1.1, 31, Clock::now());
+    CHECK(reoriented.verified && reoriented.odometry->velocity_valid);
+    auto moving_pose = inverse_world;
+    moving_pose(1, 3) = -.005f;
+    ego_pose_bridge::BeginFrame(1.2);
+    ego_pose_bridge::Capture(3, 1.2, &identity, moving_pose.data(), 2, true);
+    const auto moving = frames.update(ego_pose_bridge::Last(), 1.2, 32, Clock::now());
+    CHECK(moving.verified && moving.odometry->velocity_w_mps.z() > 0);
+
+    const auto odom_root = root.string() + "-odometry";
+    app::OnlinePlanningSession measured(map.reader(), cfg, odom_root, .5, .9, true);
+    measured.update(initial.pose, 30, Clock::now(), initial.verified, initial.odometry);
+    CHECK(!measured.trigger());
+    measured.update(moving.pose, 32, moving.odometry->received, moving.verified, moving.odometry);
+    CHECK(measured.trigger());
+    CHECK(measured.layer().start.isApprox(moving.odometry->position_w_m));
+    moving_pose(1, 3) = -.5f;
+    ego_pose_bridge::BeginFrame(1.26);
+    ego_pose_bridge::Capture(4, 1.26, &identity, moving_pose.data(), 2, true);
+    const auto jump = frames.update(ego_pose_bridge::Last(), 1.26, 33, Clock::now());
+    CHECK(!jump.verified && jump.odometry->status == ego_odometry::OdometryStatus::PoseJump);
+    measured.update(jump.pose, 33, jump.odometry->received, jump.verified, jump.odometry);
+    CHECK(!measured.trigger() && !measured.layer().ready);
+    measured.stop();
+    // A level forward camera maps FLU body axes into optical camera axes.
+    odometry_config.T_C_B.linear() = world.block<3, 3>(0, 0).cast<double>().transpose();
+    for (const auto& axis : {Eigen::Vector3d::UnitY().eval(), Eigen::Vector3d::UnitZ().eval()}) {
+      app::OdometryFrameAdapter rotated(odometry_config, 0, 0);
+      const Eigen::Matrix3d expected = Eigen::AngleAxisd(.5235987755982988, axis).toRotationMatrix();
+      const Eigen::Matrix4f camera_pose = [&] {
+        Eigen::Matrix4f result = Eigen::Matrix4f::Identity();
+        result.block<3, 3>(0, 0) =
+            (odometry_config.T_C_B.linear() * expected *
+             odometry_config.T_C_B.linear().transpose()).cast<float>();
+        return result;
+      }();
+      ego_pose_bridge::BeginFrame(2.0);
+      ego_pose_bridge::Capture(5, 2.0, &identity, camera_pose.data(), 2, true);
+      const auto sample = rotated.update(ego_pose_bridge::Last(), 2.0, 40, Clock::now());
+      CHECK(sample.verified);
+      CHECK(sample.odometry->orientation_w_body.toRotationMatrix().isApprox(expected, 1e-6));
+      const Eigen::Map<const Eigen::Matrix4f> camera_world(sample.pose.T_world_camera.data());
+      CHECK((camera_world.block<3, 1>(0, 2).cast<double>().isApprox(
+          expected * Eigen::Vector3d::UnitX(), 1e-6)));
+    }
+    std::filesystem::remove_all(odom_root);
     std::filesystem::remove_all(faultroot);
     std::filesystem::remove_all(root);
     std::cout << "PASS online adapter, static layer and historical trajectory files\n";

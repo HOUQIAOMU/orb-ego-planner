@@ -36,8 +36,9 @@ std::vector<Vec3> Sample(const Bspline& curve) {
 }  // namespace
 OnlinePlanningSession::OnlinePlanningSession(ego_occupancy::MapReader reader, PlanningConfig config,
                                              const std::filesystem::path& directory, double start,
-                                             double goal)
-    : config_(std::move(config)), directory_(directory), start_m_(start), goal_m_(goal) {
+                                             double goal, bool odometry_start)
+    : config_(std::move(config)), directory_(directory), start_m_(start), goal_m_(goal),
+      odometry_start_(odometry_start) {
   if (!std::filesystem::create_directory(directory_))
     throw std::invalid_argument("planning output must be new");
   events_.open(directory_ / "events.jsonl");
@@ -53,10 +54,18 @@ OnlinePlanningSession::OnlinePlanningSession(ego_occupancy::MapReader reader, Pl
 }
 OnlinePlanningSession::~OnlinePlanningSession() { stop(); }
 void OnlinePlanningSession::update(const ego_pose_bridge::Record& pose, std::uint64_t id,
-                                   Clock::time_point received, bool bound) {
-  runtime_->updateState(cameraState(pose, id, received, bound));
+                                   Clock::time_point received, bool bound,
+                                   const std::optional<ego_odometry::OdometryState>& odometry) {
+  auto state = cameraState(pose, id, received, bound);
+  state.odometry = odometry;
+  runtime_->updateState(state);
 }
-bool OnlinePlanningSession::trigger() { return runtime_->triggerProbe(start_m_, goal_m_); }
+bool OnlinePlanningSession::trigger() {
+  if (!odometry_start_) return runtime_->triggerProbe(start_m_, goal_m_);
+  const bool submitted = runtime_->triggerFromOdometry(goal_m_);
+  if (!submitted) std::cout << "PLANNING_TRIGGER " << runtime_->view().reason << '\n';
+  return submitted;
+}
 void OnlinePlanningSession::clear() { runtime_->clear(); }
 std::string OnlinePlanningSession::error() const { return runtime_->error(); }
 void OnlinePlanningSession::stop() {
@@ -114,10 +123,13 @@ void OnlinePlanningSession::recordEvent(const RuntimeEvent& e) {
                                  std::to_string(c.candidate_id));
   if (!std::filesystem::create_directory(directory))
     throw std::runtime_error("refusing planning artifact overwrite");
-  savePlanningResult(directory, c.plan, c.request, config_, "OnlineStaticPreview");
+  savePlanningResult(directory, c.plan, c.request, config_,
+                     c.odometry_start ? "OnlineOdometryPreview" : "OnlineStaticPreview");
   std::ofstream version(directory / "online-version.json");
   version.exceptions(std::ios::failbit | std::ios::badbit);
-  version << "{\"mode\":\"HistoricalStaticPreviewNotExecutionPermission\",\"frozen_state_id\":"
+  const char* mode = c.odometry_start ? "HistoricalOdometryPreviewNotExecutionPermission"
+                                      : "HistoricalStaticPreviewNotExecutionPermission";
+  version << "{\"mode\":" << Json(mode) << ",\"frozen_state_id\":"
           << c.frozen_state_id << ",\"candidate_id\":" << c.candidate_id << ",\"planned_on\":";
   Stamp(version, c.plan.planned_on);
   version << ",\"validated_on\":";

@@ -10,6 +10,7 @@ using namespace ego_planner;
 namespace occ = ego_occupancy;
 namespace {
 std::atomic<int> mode{0};
+std::atomic<bool> solving{false}, release_solve{false};
 }
 namespace ego_planner {
 const char* toString(PlanStatus s) { return s == PlanStatus::Timeout ? "Timeout" : "InjectedPlan"; }
@@ -21,6 +22,12 @@ const char* toString(ValidationStatus s) {
 PlanResult PlannerCore::plan(std::shared_ptr<const occ::MapSnapshot> map, const PlanningRequest&,
                              const PlanningConfig&, WorkBudget) const {
   if (mode == 5) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  if (mode == 6) {
+    solving = true;
+    const auto deadline = Clock::now() + std::chrono::seconds(2);
+    while (!release_solve && Clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   PlanResult r;
   r.status = PlanStatus::Success;
   r.planned_on = map->metadata();
@@ -67,7 +74,7 @@ int main(int argc, char** argv) {
     RuntimeOptions opt;
     opt.max_state_age_sec = 5;
     opt.retry_interval_ms = 500;
-    opt.budget_ms = mode >= 4 ? 1 : 200;
+    opt.budget_ms = (mode == 4 || mode == 5) ? 1 : 200;
     PlanningRuntime rt(mapper.reader(), cfg, opt,
                        mode == 3 ? PlanningRuntime::EventSink([](const RuntimeEvent&) {
                          throw std::runtime_error("disk full sentinel");
@@ -81,6 +88,32 @@ int main(int argc, char** argv) {
     PlanningRequest q;
     q.start.position = {-.4, .05, .05};
     q.goal.position = {.2, .05, .05};
+    if (mode == 6) {
+      auto& odom = state.odometry.emplace();
+      odom.source = state.source;
+      odom.received = state.received;
+      odom.position_w_m = q.start.position;
+      odom.velocity_w_mps = {.1, 0, 0};
+      odom.pose_valid = odom.velocity_valid = true;
+      rt.updateState(state);
+      CHECK(rt.submitFromOdometry(q));
+      const auto deadline = Clock::now() + std::chrono::seconds(1);
+      while (!solving && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      CHECK(solving);
+      state.valid = false;
+      odom.pose_valid = odom.velocity_valid = false;
+      odom.status = ego_odometry::OdometryStatus::PoseJump;
+      rt.updateState(state);
+      release_solve = true;
+      const auto discard_deadline = Clock::now() + std::chrono::seconds(1);
+      while (!rt.view().discarded_count && Clock::now() < discard_deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      const auto cancelled = rt.view();
+      CHECK(cancelled.discarded_count == 1 && !cancelled.has_task && !cancelled.candidate);
+      CHECK(!rt.submitFromOdometry(q));
+      return 0;
+    }
     const bool submitted = rt.submit(q);
     CHECK(submitted || mode == 3);
     std::this_thread::sleep_for(std::chrono::milliseconds(350));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <ego_occupancy/source_stamp.h>
 
 #include <chrono>
 #include <cstddef>
@@ -33,22 +34,6 @@ enum class UnknownPolicy {
 struct VoxelQuery {
   VoxelState state = VoxelState::Outside;
   bool inflated = false;
-};
-
-/// Identity of the source map and its correction revision.
-///
-/// A new session, a new map token, or a new revision invalidates every older
-/// snapshot derived from the previous identity.
-struct SourceStamp {
-  std::uint64_t session = 0;
-  std::uint64_t map = 0;
-  std::uint64_t revision = 0;
-
-  bool operator==(const SourceStamp& other) const {
-    return session == other.session && map == other.map && revision == other.revision;
-  }
-
-  bool operator!=(const SourceStamp& other) const { return !(*this == other); }
 };
 
 struct Config {

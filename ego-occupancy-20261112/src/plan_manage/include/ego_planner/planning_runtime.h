@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ego_odometry/state.h>
 #include <ego_planner/planner_core.h>
 #include <ego_planner/planning_fsm.h>
 
@@ -15,6 +16,7 @@ struct RuntimeState {
   Clock::time_point received{};  // 主机steady_clock，不能填传感器时间戳。
   std::uint64_t state_id = 0;
   bool valid = false;
+  std::optional<ego_odometry::OdometryState> odometry;
 };
 struct RuntimeOptions {
   double max_state_age_sec = 0.5;
@@ -30,6 +32,7 @@ struct RuntimeCandidate {
   PlanResult plan;
   ego_occupancy::Metadata validated_on;
   ValidationReport latest_validation;
+  bool odometry_start = false;
 };
 struct RuntimeView {
   PlanningState state = PlanningState::WaitMap;
@@ -67,6 +70,8 @@ class PlanningRuntime {
   PlanningRuntime& operator=(const PlanningRuntime&) = delete;
   void updateState(const RuntimeState& state);
   bool submit(PlanningRequest request);
+  bool submitFromOdometry(PlanningRequest request);
+  bool triggerFromOdometry(double goal_depth_m = 0.9);
   /// 相机光轴前方短段，只作静止几何探针，起点不是相机原点。
   bool triggerProbe(double start_depth_m = 0.5, double goal_depth_m = 0.9);
   void clear();

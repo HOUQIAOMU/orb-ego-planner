@@ -11,6 +11,8 @@ enum class CameraBackend { RealSense, Orbbec };
 
 struct Options {
   std::filesystem::path planning_config;
+  std::filesystem::path odometry_config;
+  bool odometry_start = false;
   double probe_start_m = 0.5;
   double probe_goal_m = 0.9;
   std::filesystem::path vocabulary;

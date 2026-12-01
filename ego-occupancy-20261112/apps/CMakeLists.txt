@@ -17,7 +17,7 @@ if(EGO_BUILD_ORB)
     "${ORB_SLAM3_ROOT}" "${ORB_SLAM3_ROOT}/include"
     "${ORB_SLAM3_ROOT}/include/CameraModels" "${ORB_SLAM3_ROOT}/Thirdparty/Sophus"
     ${Pangolin_INCLUDE_DIRS})
-  target_link_libraries(ego-rgbd-map PRIVATE ego_camera_live ego_mapping_options "${EGO_ORB_CORE}" ${Pangolin_LIBRARIES})
+  target_link_libraries(ego-rgbd-map PRIVATE ego_camera_live ego_mapping_options ego_odometry_app "${EGO_ORB_CORE}" ${Pangolin_LIBRARIES})
   get_filename_component(EGO_CORE_DIR "${EGO_ORB_CORE}" DIRECTORY)
   set_target_properties(ego-rgbd-map PROPERTIES BUILD_RPATH
     "${EGO_CORE_DIR};${CMAKE_LIBRARY_OUTPUT_DIRECTORY};${ORB_SLAM3_ROOT}/Thirdparty/DBoW2/lib;${ORB_SLAM3_ROOT}/Thirdparty/g2o/lib")

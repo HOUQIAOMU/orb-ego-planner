@@ -228,7 +228,9 @@ struct OccupancyDisplay::Impl {
 
       pangolin::OpenGlRenderState camera(
           pangolin::ProjectionMatrix(kWidth, kHeight, 650, 650, kWidth / 2, kHeight / 2, 0.1, 100),
-          pangolin::ModelViewLookAt(0, -4, -5, 0, 0, 1, pangolin::AxisNegY));
+          settings.world_z_up
+              ? pangolin::ModelViewLookAt(-4, -4, 3, 0, 0, 0, pangolin::AxisZ)
+              : pangolin::ModelViewLookAt(0, -4, -5, 0, 0, 1, pangolin::AxisNegY));
       auto& view = pangolin::CreateDisplay()
                        .SetBounds(0.0, 1.0, pangolin::Attach::Pix(240), 1.0,
                                   -kWidth / static_cast<double>(kHeight))
@@ -236,7 +238,7 @@ struct OccupancyDisplay::Impl {
       auto& rgb_view = pangolin::CreateDisplay().SetBounds(
           0.0, 0.40, 0.66, 1.0, calibration.width / static_cast<double>(calibration.height));
       pangolin::CreatePanel("map").SetBounds(0.0, 1.0, 0.0, pangolin::Attach::Pix(240));
-      pangolin::Var<bool> plan_button("map.Plan static P", false, false);
+      pangolin::Var<bool> plan_button("map.Plan P", false, false);
       pangolin::Var<bool> clear_button("map.Clear plan C", false, false);
       pangolin::Var<std::string> plan_status("map.Plan status",
                                              settings.planning_layer ? "WAITING" : "DISABLED");

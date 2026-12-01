@@ -12,10 +12,12 @@ namespace ego_planner::app {
 class OnlinePlanningSession {
  public:
   OnlinePlanningSession(ego_occupancy::MapReader reader, PlanningConfig config,
-                        const std::filesystem::path& directory, double start_m, double goal_m);
+                        const std::filesystem::path& directory, double start_m, double goal_m,
+                        bool odometry_start = false);
   ~OnlinePlanningSession();
   void update(const ego_pose_bridge::Record& pose, std::uint64_t capture_id,
-              Clock::time_point received, bool verified);
+              Clock::time_point received, bool verified,
+              const std::optional<ego_odometry::OdometryState>& odometry = std::nullopt);
   bool trigger();
   void clear();
   ego_occupancy::PlanningLayer layer() const;
@@ -27,6 +29,7 @@ class OnlinePlanningSession {
   PlanningConfig config_;
   std::filesystem::path directory_;
   double start_m_, goal_m_;
+  bool odometry_start_;
   std::ofstream events_;
   std::unique_ptr<PlanningRuntime> runtime_;  // 最后构造，先停止后销毁日志。
 };

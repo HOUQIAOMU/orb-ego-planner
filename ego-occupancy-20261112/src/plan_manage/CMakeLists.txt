@@ -5,5 +5,5 @@ target_link_libraries(ego_planner_core PUBLIC ego_bspline_opt ego_path_searching
 ego_warnings(ego_planner_core STRICT)
 
 add_library(ego_planner_runtime src/planning_runtime.cpp)
-target_link_libraries(ego_planner_runtime PUBLIC ego_planner_core Threads::Threads)
+target_link_libraries(ego_planner_runtime PUBLIC ego_planner_core ego_odometry Threads::Threads)
 ego_warnings(ego_planner_runtime STRICT)

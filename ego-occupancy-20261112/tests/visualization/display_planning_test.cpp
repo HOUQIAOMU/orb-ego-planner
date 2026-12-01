@@ -23,6 +23,7 @@ int main(int argc, char** argv) {
     camera.cx = 320;
     camera.cy = 240;
     DisplaySettings settings;
+    settings.world_z_up = argc > 1 && std::string(argv[1]) == "z-up";
     const bool gray = argc > 1 && std::string(argv[1]) == "gray";
     settings.planning_layer = [gray] {
       PlanningLayer p;

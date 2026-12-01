@@ -62,6 +62,7 @@ struct PlanningRuntime::Impl {
   occ::Metadata current_map;
   bool have_map = false;
   std::optional<PlanningRequest> task;
+  bool task_from_odometry = false;
   occ::Metadata task_map;
   std::uint64_t frozen_id = 0, generation = 0, next_request = 0, next_candidate = 0;
   std::shared_ptr<std::atomic<bool>> cancellation = std::make_shared<std::atomic<bool>>(false);
@@ -92,14 +93,30 @@ struct PlanningRuntime::Impl {
     fsm.onEvent({EventType::TaskCleared, current_map});
     output.state = fsm.state();
   }
-  bool SubmitLocked(PlanningRequest request, const occ::Metadata& map) {
+  bool SubmitLocked(PlanningRequest request, const occ::Metadata& map, bool from_odometry = false) {
     if (finish) return false;
     if (!Fresh(state, Clock::now(), options.max_state_age_sec) || state.source != map.source) {
       output.reason = "trigger rejected: fresh matching camera state required";
       return false;
     }
-    if (!request.start.velocity.isZero() || !request.start.acceleration.isZero() ||
-        !request.goal.velocity.isZero() || !request.goal.acceleration.isZero()) {
+    if (from_odometry) {
+      const auto& odometry = state.odometry;
+      if (!odometry || !odometry->pose_valid || !odometry->velocity_valid) {
+        output.reason = "trigger rejected: waiting for valid odometry pose and velocity";
+        return false;
+      }
+      if (odometry->source != map.source || odometry->state_id != state.state_id) {
+        output.reason = "trigger rejected: odometry does not match the current frame and map";
+        return false;
+      }
+      const auto age = std::chrono::duration<double>(Clock::now() - odometry->received).count();
+      if (age < 0 || age > options.max_state_age_sec) {
+        output.reason = "trigger rejected: odometry stale";
+        return false;
+      }
+      request.start = {odometry->position_w_m, odometry->velocity_w_mps, Vec3::Zero()};
+    } else if (!request.start.velocity.isZero() || !request.start.acceleration.isZero() ||
+               !request.goal.velocity.isZero() || !request.goal.acceleration.isZero()) {
       output.reason = "static runtime requires zero endpoint velocity/acceleration";
       return false;
     }
@@ -120,6 +137,7 @@ struct PlanningRuntime::Impl {
     fsm.onEvent({EventType::StateValid, map});
     fsm.onEvent({EventType::TaskSet, map, request.request_id, request.goal_version});
     task = request;
+    task_from_odometry = from_odometry;
     task_map = map;
     frozen_id = state.state_id;
     output.frozen_state_id = frozen_id;
@@ -132,7 +150,8 @@ struct PlanningRuntime::Impl {
     output.candidate.reset();
     output.state = fsm.state();
     output.validity = TrajectoryValidity::PendingValidation;
-    output.reason = "static task queued; start is frozen";
+    output.reason = from_odometry ? "odometry task queued; start is frozen"
+                                  : "static task queued; start is frozen";
     wake.notify_all();
     return true;
   }
@@ -189,7 +208,7 @@ struct PlanningRuntime::Impl {
     std::shared_ptr<const RuntimeCandidate> candidate;
     std::shared_ptr<std::atomic<bool>> token;
     std::uint64_t g = 0, state_id = 0;
-    bool solve = false;
+    bool solve = false, from_odometry = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
       if (!snapshot) {
@@ -219,6 +238,7 @@ struct PlanningRuntime::Impl {
       token = cancellation;
       g = generation;
       state_id = frozen_id;
+      from_odometry = task_from_odometry;
       if (candidate && candidate->plan.trajectory) {
         if (SameVersion(candidate->validated_on, meta)) return;
         if (Clock::now() < next_validation) return;  // 失败复核也合并/限流，不能每20ms重试。
@@ -269,6 +289,7 @@ struct PlanningRuntime::Impl {
           value->candidate_id = ++next_candidate;
           value->frozen_state_id = state_id;
           value->request = *request;
+          value->odometry_start = from_odometry;
           value->plan = std::move(result);
           // 分配/复制后仍须检查；候选不能越过整轮截止时间提交。
           if (budget.status() != WorkStatus::Ready) {
@@ -334,8 +355,11 @@ struct PlanningRuntime::Impl {
         next_validation = {};
         output.candidate = value;
         output.validity = same ? TrajectoryValidity::Ready : TrajectoryValidity::PendingValidation;
-        output.reason = same ? "curve verified on latest map; static preview only"
-                             : "map advanced during validation";
+        output.reason = "map advanced during validation";
+        if (same) {
+          output.reason = value->odometry_start ? "curve verified on latest map; odometry preview only"
+                                               : "curve verified on latest map; static preview only";
+        }
         fsm.onEvent(
             {EventType::ValidationPassed, meta, request->request_id, request->goal_version});
         output.state = same ? PlanningState::Ready : PlanningState::Validating;
@@ -408,6 +432,27 @@ bool PlanningRuntime::submit(PlanningRequest request) {
   if (!map) return false;
   std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->SubmitLocked(std::move(request), map->metadata());
+}
+bool PlanningRuntime::submitFromOdometry(PlanningRequest request) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  auto map = impl_->reader.acquire();
+  if (!map) {
+    impl_->output.reason = "trigger rejected: no current map for odometry start";
+    return false;
+  }
+  return impl_->SubmitLocked(std::move(request), map->metadata(), true);
+}
+bool PlanningRuntime::triggerFromOdometry(double goal) {
+  if (!std::isfinite(goal) || goal <= 0 || goal > 4.5) return false;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  auto map = impl_->reader.acquire();
+  if (!map) {
+    impl_->output.reason = "trigger rejected: no current map for odometry start";
+    return false;
+  }
+  PlanningRequest request;
+  request.goal.position = impl_->state.T_world_camera * Vec3(0, 0, goal);
+  return impl_->SubmitLocked(request, map->metadata(), true);
 }
 bool PlanningRuntime::triggerProbe(double start, double end) {
   if (!std::isfinite(start) || !std::isfinite(end) || start <= 0 || end <= start || end > 4.5)

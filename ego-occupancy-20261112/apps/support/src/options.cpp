@@ -10,7 +10,8 @@ std::string usage() {
   return "ego-rgbd-map --vocabulary VOC --camera CAMERA.yaml --map-config MAP.yaml "
          "--output NEW_DIR (--dataset DATA_DIR | --live --lock-root DIR) [--check] "
          "[--no-viewer] [--max-frames N] [--max-seconds S] [--stride N] "
-         "[--planning-config YAML --probe-start-m M --probe-goal-m M] [--mapping-hz HZ] [--warmup "
+         "[--odometry-config YAML] [--planning-config YAML --plan-start static|odometry "
+         "--probe-start-m M --probe-goal-m M] [--mapping-hz HZ] [--warmup "
          "N] [--record-hz HZ (live; 0 disables recording)] [--camera-backend realsense|orbbec] [--orbbec-timing] [--serial SERIAL] [--display-color depth|axis|flat]";
 }
 
@@ -57,6 +58,13 @@ Options parseOptions(const std::vector<std::string>& arguments) {
       const auto& value = arguments[i];
       if (argument == "--planning-config") {
         options.planning_config = value;
+      } else if (argument == "--odometry-config") {
+        if (value.empty()) throw std::invalid_argument("empty odometry config path");
+        options.odometry_config = value;
+      } else if (argument == "--plan-start") {
+        if (value != "static" && value != "odometry")
+          throw std::invalid_argument("--plan-start expects static or odometry");
+        options.odometry_start = value == "odometry";
       } else if (argument == "--probe-start-m") {
         options.probe_start_m = realValue(value);
       } else if (argument == "--probe-goal-m") {
@@ -106,8 +114,10 @@ Options parseOptions(const std::vector<std::string>& arguments) {
 
   if (options.live == !options.dataset.empty() || options.vocabulary.empty() ||
       options.camera.empty() || options.map_config.empty() || options.output.empty() ||
-      options.probe_start_m <= 0 || options.probe_goal_m <= options.probe_start_m ||
-      options.probe_goal_m > 4.5 || options.stride < 1 || options.stride > 32 ||
+      (!options.odometry_start && (options.probe_start_m <= 0 ||
+                                  options.probe_goal_m <= options.probe_start_m)) ||
+      options.probe_goal_m <= 0 || options.probe_goal_m > 4.5 || options.stride < 1 ||
+      options.stride > 32 ||
       options.max_seconds < 0 ||
       (options.display_color != "depth" && options.display_color != "axis" &&
        options.display_color != "flat") ||
@@ -120,6 +130,8 @@ Options parseOptions(const std::vector<std::string>& arguments) {
   if (options.orbbec_timing && (!options.live || options.camera_backend != CameraBackend::Orbbec)) {
     throw std::invalid_argument("--orbbec-timing requires live Orbbec capture");
   }
+  if (options.odometry_start && (options.odometry_config.empty() || options.planning_config.empty()))
+    throw std::invalid_argument("--plan-start odometry requires --odometry-config and --planning-config");
 
   if (options.camera_backend == CameraBackend::RealSense && options.serial.empty())
     options.serial = "042222071908";

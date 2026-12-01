@@ -11,13 +11,14 @@ output="$sensor_root/data/ego-occupancy-$tag"
 camera=''
 camera_backend=''
 mapping_hz=''
+odometry_config="$tool_root/config/odometry-front-camera.yaml"
 dataset=''
 check=false
 viewer=true
 forward=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --dataset|--output|--camera|--camera-backend|--camera-end|--mapping-hz)
+        --dataset|--output|--camera|--camera-backend|--camera-end|--mapping-hz|--odometry-config)
             key=$1
             shift
             if [ "$#" -eq 0 ] || [ -z "$1" ]; then
@@ -30,6 +31,7 @@ while [ "$#" -gt 0 ]; do
                 --camera) camera=$1 ;;
                 --camera-backend|--camera-end) camera_backend=$1 ;;
                 --mapping-hz) mapping_hz=$1 ;;
+                --odometry-config) odometry_config=$1 ;;
             esac
             ;;
         --check) check=true ;;
@@ -37,7 +39,8 @@ while [ "$#" -gt 0 ]; do
         --live) ;; # Default mode; dataset switches to replay.
         --help|-h)
             printf '%s\n' 'Orbbec live defaults: SV1301S_U3 60 fps Rectified YAML and --mapping-hz 20.' \
-                'Use --camera-backend (or --camera-end), --camera, and --mapping-hz to override.'
+                'Odometry defaults to config/odometry-front-camera.yaml (body axes: forward, left, up).' \
+                'Use --camera-backend (or --camera-end), --camera, --mapping-hz, and --odometry-config to override.'
             exec "$binary" --help
             ;;
         *) forward+=("$1") ;;
@@ -66,6 +69,7 @@ fi
 
 args=(--vocabulary "$sensor_root/ORB_SLAM3/Vocabulary/ORBvoc.txt"
       --camera "${camera:-$default_camera}" --map-config "$tool_root/config/ego-occupancy.yaml"
+      --odometry-config "$odometry_config"
       --output "$output")
 if [ -n "$dataset" ]; then
     args+=(--dataset "$dataset")
