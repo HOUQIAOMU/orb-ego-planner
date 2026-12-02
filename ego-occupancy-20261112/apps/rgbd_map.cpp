@@ -51,16 +51,25 @@ namespace {
 
 volatile std::sig_atomic_t g_interrupted = 0;
 
-void SignalHandler(int) { g_interrupted = 1; }
+// 信号处理仅置位退出标志，清理与文件写出留给主循环完成。
+void SignalHandler(int) {
+  g_interrupted = 1;
+}
 
+// 读取速度滤波参数、相机到机体外参和初始世界系姿态补偿。
 ego_planner::app::OdometryFrameAdapter ReadOdometryConfig(const fs::path& path) {
   cv::FileStorage storage(path.string(), cv::FileStorage::READ);
-  if (!storage.isOpened()) throw std::invalid_argument("cannot open odometry config");
+  if (!storage.isOpened()) {
+    throw std::invalid_argument("cannot open odometry config");
+  }
   const auto number = [](const cv::FileNode& node) {
-    if (!node.isReal() && !node.isInt())
+    if (!node.isReal() && !node.isInt()) {
       throw std::invalid_argument("odometry config expects a number for " + node.name());
+    }
     const double value = node.real();
-    if (!std::isfinite(value)) throw std::invalid_argument("odometry config expects finite values");
+    if (!std::isfinite(value)) {
+      throw std::invalid_argument("odometry config expects finite values");
+    }
     return value;
   };
   const auto optional_number = [&](const char* key, double fallback) {
@@ -69,14 +78,17 @@ ego_planner::app::OdometryFrameAdapter ReadOdometryConfig(const fs::path& path) 
   };
   ego_odometry::OdometryConfig config;
   const auto speed = storage["max_plausible_speed_mps"];
-  if (speed.empty()) throw std::invalid_argument("odometry config requires max_plausible_speed_mps");
+  if (speed.empty()) {
+    throw std::invalid_argument("odometry config requires max_plausible_speed_mps");
+  }
   config.max_plausible_speed_mps = number(speed);
   config.filter_time_constant_sec = optional_number("filter_time_constant_sec", .1);
   config.max_sample_gap_sec = optional_number("max_sample_gap_sec", .5);
   const auto extrinsic = storage["T_C_B"];
   if (!extrinsic.empty()) {
-    if (!extrinsic.isSeq() || extrinsic.size() != 16)
+    if (!extrinsic.isSeq() || extrinsic.size() != 16) {
       throw std::invalid_argument("T_C_B expects 16 row-major values");
+    }
     int index = 0;
     for (const auto& entry : extrinsic) {
       config.T_C_B.matrix()(index / 4, index % 4) = number(entry);
@@ -86,16 +98,24 @@ ego_planner::app::OdometryFrameAdapter ReadOdometryConfig(const fs::path& path) 
   return {config, optional_number("roll_deg", 0), optional_number("pitch_deg", 0)};
 }
 
+// 把估速器状态转换为日志字段，保留等待、跳变与样本间断等诊断。
 const char* OdometryStatusName(ego_odometry::OdometryStatus status) {
   using ego_odometry::OdometryStatus;
   switch (status) {
-    case OdometryStatus::InvalidPose: return "invalid_pose";
-    case OdometryStatus::AwaitingVelocity: return "awaiting_velocity";
-    case OdometryStatus::SourceChanged: return "source_changed";
-    case OdometryStatus::TimestampDiscontinuity: return "timestamp_discontinuity";
-    case OdometryStatus::SampleGap: return "sample_gap";
-    case OdometryStatus::PoseJump: return "pose_jump";
-    case OdometryStatus::Ready: return "ready";
+    case OdometryStatus::InvalidPose:
+      return "invalid_pose";
+    case OdometryStatus::AwaitingVelocity:
+      return "awaiting_velocity";
+    case OdometryStatus::SourceChanged:
+      return "source_changed";
+    case OdometryStatus::TimestampDiscontinuity:
+      return "timestamp_discontinuity";
+    case OdometryStatus::SampleGap:
+      return "sample_gap";
+    case OdometryStatus::PoseJump:
+      return "pose_jump";
+    case OdometryStatus::Ready:
+      return "ready";
   }
   return "unknown";
 }
@@ -107,6 +127,7 @@ struct Input {
   fs::path depth;
 };
 
+// 将回放文件限制在数据集目录内，拒绝绝对路径和目录逃逸。
 fs::path ContainedPath(const fs::path& root, const std::string& name) {
   fs::path path(name);
   if (path.is_absolute()) {
@@ -121,6 +142,7 @@ fs::path ContainedPath(const fs::path& root, const std::string& name) {
   return path;
 }
 
+// 读取并校验 RGB-D 配对列表、路径与图像格式，供预检和回放共用。
 std::vector<Input> LoadSequence(const Options& options, const CameraModel& camera) {
   const auto root = fs::canonical(options.dataset);
   std::ifstream file(root / "associations.txt");
@@ -175,6 +197,7 @@ std::vector<Input> LoadSequence(const Options& options, const CameraModel& camer
 
 class CameraLock {
  public:
+  // 以非阻塞进程锁占用指定相机，避免多个应用同时打开同一设备。
   explicit CameraLock(const fs::path& root, CameraBackend backend) {
     try {
       const char* camera_lock =
@@ -198,6 +221,7 @@ class CameraLock {
     }
   }
 
+  // 释放文件锁句柄，作用域退出后其他进程可重新使用相机。
   ~CameraLock() {
     for (const int descriptor : descriptors_) {
       close(descriptor);
@@ -211,6 +235,7 @@ class CameraLock {
   std::vector<int> descriptors_;
 };
 
+// 组织预检、模块装配、逐帧跟踪与建图提交，最后有序停止并保存运行产物。
 int Run(int argc, char** argv) {
   std::vector<std::string> arguments;
   for (int i = 1; i < argc; ++i) {
@@ -228,6 +253,7 @@ int Run(int argc, char** argv) {
   std::optional<ego_planner::app::MissionConfig> mission;
 #endif
 
+  // 输入预检完成后才创建输出目录、相机和后台模块。
   try {
     options = parseOptions(arguments);
     if (options.help) {
@@ -246,14 +272,16 @@ int Run(int argc, char** argv) {
     config = readMapConfig(options.map_config.string());
     // Validate dimensions/budget without allocating a full mapper during --check.
     validateConfig(config);
-    if (!options.odometry_config.empty())
+    if (!options.odometry_config.empty()) {
       odometry.emplace(ReadOdometryConfig(options.odometry_config));
+    }
 
     if (!options.live) {
       inputs = LoadSequence(options, camera);
     } else {
-      if (!liveBackendAvailable(options.camera_backend))
+      if (!liveBackendAvailable(options.camera_backend)) {
         throw std::invalid_argument("selected live camera backend was not built");
+      }
       cv::FileStorage storage(options.camera.string(), cv::FileStorage::READ);
       const double rate = static_cast<double>(storage["Camera.fps"]);
       if (!std::isfinite(rate) || rate < 1 || rate > 90 || std::floor(rate) != rate) {
@@ -273,16 +301,19 @@ int Run(int argc, char** argv) {
 #endif
 
 #ifdef EGO_HAS_PLANNER
-    if (!options.planning_config.empty())
+    if (!options.planning_config.empty()) {
       planning_config = ego_planner::app::loadPlanningConfig(options.planning_config);
+    }
     if (!options.mission_config.empty()) {
       mission = ego_planner::app::loadMissionConfig(options.mission_config);
-      if (mission->frame_id != config.frame_id)
+      if (mission->frame_id != config.frame_id) {
         throw std::invalid_argument("mission frame_id does not match map frame_id");
+      }
     }
 #else
-    if (!options.planning_config.empty())
+    if (!options.planning_config.empty()) {
       throw std::invalid_argument("build has no planner; use the online build entry");
+    }
 #endif
     std::cout << "INPUT_VALIDATED mode=" << (options.live ? "live" : "replay")
               << " pairs=" << inputs.size() << " resolution_m=" << config.resolution
@@ -303,23 +334,27 @@ int Run(int argc, char** argv) {
   fs::create_directories(options.output);
   fs::copy_file(options.camera, options.output / "camera.yaml");
   fs::copy_file(options.map_config, options.output / "map-config.yaml");
-  if (odometry) fs::copy_file(options.odometry_config, options.output / "odometry-config.yaml");
+  if (odometry) {
+    fs::copy_file(options.odometry_config, options.output / "odometry-config.yaml");
+  }
 
   const std::uint64_t session =
       static_cast<std::uint64_t>(Clock::now().time_since_epoch().count()) ^
       static_cast<std::uint64_t>(getpid());
   ego_pose_bridge::Initialize(session ? session : 1);
 
+  // 模块装配：地图读端同时提供给规划和显示，逐帧输入来自同一跟踪结果。
   MappingWorker mapping(config, camera, options.output / "mapping.csv");
 #ifdef EGO_HAS_PLANNER
   std::unique_ptr<ego_planner::app::OnlinePlanningSession> planning;
   if (planning_config) {
     fs::copy_file(options.planning_config, options.output / "planning-config.yaml");
-    if (mission) fs::copy_file(options.mission_config, options.output / "mission-config.yaml");
+    if (mission) {
+      fs::copy_file(options.mission_config, options.output / "mission-config.yaml");
+    }
     planning = std::make_unique<ego_planner::app::OnlinePlanningSession>(
-        mapping.reader(), *planning_config,
-        options.output / "planning", options.probe_start_m, options.probe_goal_m,
-        options.odometry_start, std::move(mission));
+        mapping.reader(), *planning_config, options.output / "planning", options.probe_start_m,
+        options.probe_goal_m, options.odometry_start, std::move(mission));
   }
 #endif
 
@@ -360,16 +395,18 @@ int Run(int argc, char** argv) {
 
   std::ofstream tracking(options.output / "poses.csv");
   tracking.exceptions(std::ios::failbit | std::ios::badbit);
-  tracking << "capture_index,orb_frame,timestamp_sec,depth_timestamp_sec,state,captured,"
-              "pose_frame_verified,session,map_token,revision,track_ms,tx_m,ty_m,tz_m,slam_input_host_age_ms\n"
-           << std::setprecision(std::numeric_limits<double>::max_digits10);
+  tracking
+      << "capture_index,orb_frame,timestamp_sec,depth_timestamp_sec,state,captured,"
+         "pose_frame_verified,session,map_token,revision,track_ms,tx_m,ty_m,tz_m,slam_input_host_age_ms\n"
+      << std::setprecision(std::numeric_limits<double>::max_digits10);
   std::ofstream odometry_log;
   if (odometry) {
     odometry_log.exceptions(std::ios::failbit | std::ios::badbit);
     odometry_log.open(options.output / "odometry.csv");
-    odometry_log << "capture_index,timestamp_sec,session,map_token,revision,pose_valid,velocity_valid,"
-                    "status,dt_sec,raw_speed_mps,x_m,y_m,z_m,qx,qy,qz,qw,vx_mps,vy_mps,vz_mps\n"
-                 << std::setprecision(std::numeric_limits<double>::max_digits10);
+    odometry_log
+        << "capture_index,timestamp_sec,session,map_token,revision,pose_valid,velocity_valid,"
+           "status,dt_sec,raw_speed_mps,x_m,y_m,z_m,qx,qy,qz,qw,vx_mps,vy_mps,vz_mps\n"
+        << std::setprecision(std::numeric_limits<double>::max_digits10);
   }
 
   std::uint64_t processed = 0;
@@ -384,16 +421,20 @@ int Run(int argc, char** argv) {
   auto last_progress = started;
   std::string failure;
 
+  // 主循环周期性检查后台故障并汇总进度，错误交给统一退出路径处理。
   const auto checkWorkersAndReport = [&](Clock::time_point now) {
 #ifdef EGO_HAS_PLANNER
     if (planning) {
       const auto error = planning->error();
-      if (!error.empty()) throw std::runtime_error("online planning failed: " + error);
+      if (!error.empty())
+        throw std::runtime_error("online planning failed: " + error);
     }
 #endif
     const auto stats = mapping.stats();
-    if (!stats.error.empty()) throw std::runtime_error(stats.error);
-    if (now - last_progress < std::chrono::seconds(1)) return;
+    if (!stats.error.empty())
+      throw std::runtime_error(stats.error);
+    if (now - last_progress < std::chrono::seconds(1))
+      return;
     const auto input = live ? live->stats() : LiveStats{};
     std::cout << "MAP_PROGRESS processed=" << processed << " verified=" << valid
               << " state=" << tracking_state << " revision=" << tracking_revision
@@ -426,7 +467,9 @@ int Run(int argc, char** argv) {
       orb_live::FramePtr frame;
       if (live) {
         if (!live->next(frame, std::chrono::milliseconds(100))) {
-          if (live->finished()) break;
+          if (live->finished()) {
+            break;
+          }
           checkWorkersAndReport(Clock::now());
           continue;
         }
@@ -460,6 +503,7 @@ int Run(int argc, char** argv) {
         checkWorkersAndReport(before);
         continue;
       }
+      // 先跟踪并绑定当前帧，再把统一世界系下的位姿送入里程计、规划和建图。
       slam->TrackRGBD(frame->color, frame->depth, frame->color_sec);
       const auto after = Clock::now();
       const auto record = ego_pose_bridge::Last();
@@ -467,26 +511,34 @@ int Run(int argc, char** argv) {
       tracking_state = record.tracking_state;
       tracking_revision = record.revision;
 
-      auto tracked = odometry ? odometry->update(record, frame->color_sec, frame->index, frame->received)
-                              : ego_planner::app::TrackingFrame{
-                                    record, record.captured && record.timestamp_sec == frame->color_sec &&
-                                                ego_pose_bridge::IsCurrent(record), std::nullopt};
+      auto tracked = odometry
+                         ? odometry->update(record, frame->color_sec, frame->index, frame->received)
+                         : ego_planner::app::TrackingFrame{
+                               record,
+                               record.captured && record.timestamp_sec == frame->color_sec &&
+                                   ego_pose_bridge::IsCurrent(record),
+                               std::nullopt};
       const bool bound = tracked.verified;
 #ifdef EGO_HAS_PLANNER
-      if (planning) planning->update(tracked.pose, frame->index, frame->received, bound, tracked.odometry);
+      if (planning) {
+        planning->update(tracked.pose, frame->index, frame->received, bound, tracked.odometry);
+      }
 #endif
-      const bool pose_jump = tracked.odometry &&
-                             tracked.odometry->status == ego_odometry::OdometryStatus::PoseJump;
+      const bool pose_jump =
+          tracked.odometry && tracked.odometry->status == ego_odometry::OdometryStatus::PoseJump;
       if (bound) {
         ++valid;
       } else {
         mapping.trackingLost(pose_jump ? "odometry pose jump" : "tracking not valid/current");
-        if (pose_jump) last_map_time = -std::numeric_limits<double>::infinity();
+        if (pose_jump) {
+          last_map_time = -std::numeric_limits<double>::infinity();
+        }
       }
 
 #ifdef EGO_HAS_DISPLAY
       if (display) {
-        display->publishCurrentFrame(frame->color, tracked.pose, frame->index, frame->received, bound);
+        display->publishCurrentFrame(frame->color, tracked.pose, frame->index, frame->received,
+                                     bound);
       }
 #endif
 
@@ -509,7 +561,9 @@ int Run(int argc, char** argv) {
                      << ',' << state.source.map << ',' << state.source.revision << ','
                      << (bound && state.pose_valid) << ',' << (bound && state.velocity_valid) << ','
                      << OdometryStatusName(state.status) << ',' << state.dt_sec << ',';
-        if (state.raw_speed_mps) odometry_log << *state.raw_speed_mps;
+        if (state.raw_speed_mps) {
+          odometry_log << *state.raw_speed_mps;
+        }
         const auto writeVector = [&](const Eigen::Vector3d& p) {
           odometry_log << ',' << p.x() << ',' << p.y() << ',' << p.z();
         };
@@ -545,19 +599,25 @@ int Run(int argc, char** argv) {
       failure = live->error();
     }
   }
-  if (odometry) odometry_log.close();
+  if (odometry) {
+    odometry_log.close();
+  }
   if (have_submitted && !mapping.waitFor(last_submitted, std::chrono::seconds(10)) &&
       failure.empty()) {
     failure = "mapping drain timeout";
   }
 
 #ifdef EGO_HAS_DISPLAY
-  if (display) display->stop();
+  if (display) {
+    display->stop();
+  }
 #endif
 #ifdef EGO_HAS_PLANNER
   if (planning) {
     planning->stop();
-    if (!planning->error().empty()) failure = "online planning failed: " + planning->error();
+    if (!planning->error().empty()) {
+      failure = "online planning failed: " + planning->error();
+    }
   }
 #endif
   mapping.stop();
@@ -575,6 +635,7 @@ int Run(int argc, char** argv) {
   }
 #endif
 
+  // 后台模块退出后保存最后一张历史地图，并通过重新加载检查序列化结果。
   const auto snapshot = mapping.reader().latestForDisplay();
   if (snapshot) {
     saveSnapshot(*snapshot, options.output / "map.egovox");
@@ -586,7 +647,8 @@ int Run(int argc, char** argv) {
     }
   }
 
-  struct rusage memory{};
+  struct rusage memory {};
+
   getrusage(RUSAGE_SELF, &memory);
   LiveStats live_stats;
   if (live) {
@@ -609,25 +671,23 @@ int Run(int argc, char** argv) {
           << static_cast<double>(live_stats.pair_rejected) << "sdk_color_gaps"
           << static_cast<double>(live_stats.color_gaps) << "sdk_depth_gaps"
           << static_cast<double>(live_stats.depth_gaps) << "slam_queue_dropped"
-          << static_cast<double>(live_stats.slam_dropped)
-          << "slam_stale_dropped" << static_cast<double>(slam_stale_dropped)
-          << "record_eligible" << static_cast<double>(live_stats.record_eligible)
-          << "record_skipped_by_rate" << static_cast<double>(live_stats.record_skipped_by_rate)
-          << "record_queue_dropped" << static_cast<double>(live_stats.record_queue_dropped)
-          << "record_queue_high_water" << static_cast<double>(live_stats.record_queue_high_water)
-          << "recording_failure" << (live ? live->recordingError() : std::string{})
-          << "peak_rss_mib"
+          << static_cast<double>(live_stats.slam_dropped) << "slam_stale_dropped"
+          << static_cast<double>(slam_stale_dropped) << "record_eligible"
+          << static_cast<double>(live_stats.record_eligible) << "record_skipped_by_rate"
+          << static_cast<double>(live_stats.record_skipped_by_rate) << "record_queue_dropped"
+          << static_cast<double>(live_stats.record_queue_dropped) << "record_queue_high_water"
+          << static_cast<double>(live_stats.record_queue_high_water) << "recording_failure"
+          << (live ? live->recordingError() : std::string{}) << "peak_rss_mib"
           << memory.ru_maxrss / 1024.0 << "has_snapshot" << static_cast<int>(bool(snapshot))
           << "final_snapshot_is_live" << 0 << "failure" << failure;
   if (live) {
     // FileStorage stores the integer stamps as text to preserve nanosecond precision.
     const auto monotonicNs = [](Clock::time_point stamp) {
-      return std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                stamp.time_since_epoch()).count());
+      return std::to_string(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(stamp.time_since_epoch()).count());
     };
-    summary << "window_start_monotonic_ns" << monotonicNs(started)
-            << "window_end_monotonic_ns" << monotonicNs(input_ended)
-            << "mapping_target_hz" << options.mapping_hz;
+    summary << "window_start_monotonic_ns" << monotonicNs(started) << "window_end_monotonic_ns"
+            << monotonicNs(input_ended) << "mapping_target_hz" << options.mapping_hz;
   }
 
   std::cout << "MAPPING_FINISHED processed=" << processed << " verified=" << valid
@@ -645,6 +705,7 @@ int Run(int argc, char** argv) {
 
 }  // namespace
 
+// 注册退出信号并处理顶层异常，将应用结果作为进程退出码返回。
 int main(int argc, char** argv) {
   std::cout << std::unitbuf;
   std::cerr << std::unitbuf;

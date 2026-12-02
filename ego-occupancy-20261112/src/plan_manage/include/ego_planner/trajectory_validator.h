@@ -21,6 +21,8 @@ enum class ValidationStatus {
   Cancelled
 };
 const char* toString(ValidationStatus status);
+
+// 验收结论及碰撞时间区间，Unverified 表示预算或证明能力不足。
 struct ValidationReport {
   ValidationStatus status = ValidationStatus::NotRun;
   std::string reason;
@@ -39,6 +41,7 @@ BezierSpan bezierSpan(const Bspline& spline, int span);
 
 class TrajectoryValidator {
  public:
+  // 对同一份地图视图完整检查端点、动力学、曲线碰撞和可选门条件。
   ValidationReport validate(const PlanningMapView& view, const Bspline& spline,
                             const PlanningRequest& request, const PlanningConfig& config,
                             WorkBudget budget) const;

@@ -29,12 +29,16 @@ enum class EventType {
   ValidationFailed,
   Expired
 };
+
+// 事件携带请求身份与地图身份，用于拒绝延迟或跨地图的结果。
 struct PlanningEvent {
   EventType type;
   ego_occupancy::Metadata map;
   std::uint64_t request_id = 0;
   std::uint64_t goal_version = 0;
 };
+
+// 返回给运行时的动作意图，状态机本身不执行耗时操作。
 struct PlanningActions {
   bool cancel = false;
   bool invalidate = false;
@@ -48,8 +52,14 @@ class PlanningFsm {
  public:
   /// TaskSet的request_id在本FSM生命周期严格递增；所有状态/任务事件绑定source/epoch。
   PlanningActions onEvent(const PlanningEvent& event);
-  PlanningState state() const { return state_; }
-  bool ready() const { return ready_; }
+
+  PlanningState state() const {
+    return state_;
+  }
+
+  bool ready() const {
+    return ready_;
+  }
 
  private:
   void waitingState();

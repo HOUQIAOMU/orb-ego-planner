@@ -30,15 +30,20 @@ const char* toString(ValidationStatus s) {
   }
   return "InvalidInput";
 }
+
 namespace {
+// 从样条真实节点计算 span 的相对起止时间，验证对象保持为同一条曲线。
 std::pair<double, double> SpanTimes(const Bspline& spline, int span) {
   uniformInterval(spline);
-  if (span < 0 || span >= spline.controlPoints().cols() - 3)
+  if (span < 0 || span >= spline.controlPoints().cols() - 3) {
     throw std::invalid_argument("invalid Bezier span index");
+  }
   const auto& knots = spline.knots();
   return {knots[span + 3] - knots[3], knots[span + 4] - knots[3]};
 }
 }  // namespace
+
+// 用区间端点及其导数构造等价三次 Bézier 控制点。
 BezierSpan bezierSpan(const Bspline& spline, int span) {
   const auto times = SpanTimes(spline, span);
   const auto velocity = spline.derivative();
@@ -48,6 +53,7 @@ BezierSpan bezierSpan(const Bspline& spline, int span) {
   return {p, p + h / 3 * velocity.evaluate(times.first),
           q - h / 3 * velocity.evaluate(times.second), q};
 }
+
 namespace {
 struct CurveChecker {
   const PlanningMapView& view;
@@ -55,6 +61,7 @@ struct CurveChecker {
   WorkBudget budget;
   ValidationReport& report;
 
+  // 检查取消、截止时间和访问次数，把无法完成的验收明确报告出来。
   bool work() {
     if (budget.status() != WorkStatus::Ready) {
       report.status = budget.status() == WorkStatus::Cancelled ? ValidationStatus::Cancelled
@@ -67,6 +74,8 @@ struct CurveChecker {
     }
     return true;
   }
+
+  // 查询 Bézier 控制点的闭合包围盒；全部体素可通行时才能证明该段安全。
   bool boxFree(const BezierSpan& points) {
     Vec3 low = points[0], high = points[0];
     for (const auto& p : points) {
@@ -86,21 +95,32 @@ struct CurveChecker {
       const double l = std::floor(a[axis] - roundoff);
       const double h = std::floor(b[axis] + roundoff);
       if (!std::isfinite(l) || !std::isfinite(h) || l < view.roi().minimum[axis] ||
-          h >= view.roi().maximum_exclusive[axis])
+          h >= view.roi().maximum_exclusive[axis]) {
         return false;
+      }
       minimum[axis] = static_cast<int>(l);
       maximum[axis] = static_cast<int>(h);
     }
-    for (int x = minimum.x(); x <= maximum.x(); ++x)
-      for (int y = minimum.y(); y <= maximum.y(); ++y)
+    for (int x = minimum.x(); x <= maximum.x(); ++x) {
+      for (int y = minimum.y(); y <= maximum.y(); ++y) {
         for (int z = minimum.z(); z <= maximum.z(); ++z) {
-          if (!work()) return false;
-          if (view.blocked(Index(x, y, z))) return false;
+          if (!work()) {
+            return false;
+          }
+          if (view.blocked(Index(x, y, z))) {
+            return false;
+          }
         }
+      }
+    }
     return true;
   }
+
+  // 先寻找碰撞见证，再用包围盒证明或 de Casteljau 二分递归检查曲线。
   bool check(const BezierSpan& p, int span, double begin, double end, int depth) {
-    if (!work()) return false;
+    if (!work()) {
+      return false;
+    }
     const Vec3 a = (p[0] + p[1]) / 2, b = (p[1] + p[2]) / 2, c = (p[2] + p[3]) / 2;
     const Vec3 d = (a + b) / 2, e = (b + c) / 2, m = (d + e) / 2;
     if (!view.pointFree(p[0]) || !view.pointFree(m) || !view.pointFree(p[3])) {
@@ -110,17 +130,23 @@ struct CurveChecker {
       report.collision_end = end;
       return false;
     }
-    if (boxFree(p)) return true;
+    if (boxFree(p)) {
+      return true;
+    }
     if (report.status == ValidationStatus::Unverified ||
-        report.status == ValidationStatus::Timeout || report.status == ValidationStatus::Cancelled)
+        report.status == ValidationStatus::Timeout ||
+        report.status == ValidationStatus::Cancelled) {
       return false;
+    }
     if (depth >= config.max_subdivision_depth) {
       report.status = ValidationStatus::Unverified;
       return false;
     }
     const double middle = (begin + end) / 2;
     const bool left = check({p[0], a, d, m}, span, begin, middle, depth + 1);
-    if (!left && report.status != ValidationStatus::Unverified) return false;
+    if (!left && report.status != ValidationStatus::Unverified) {
+      return false;
+    }
     // 左侧边界舍入可能只能判为Unverified；仍看右侧见证，避免遮蔽已存在的碰撞。
     // 未证明的左侧始终保持拒绝，右侧成功不能把整段升级为Valid。
     const bool right = check({m, e, c, p[3]}, span, middle, end, depth + 1);
@@ -137,13 +163,19 @@ bool CheckGate(const Bspline& spline, const Gate& gate, const PlanningConfig& co
   std::vector<double> crossings;
   const int spans = static_cast<int>(spline.controlPoints().cols()) - 3;
   for (int s = 0; s < spans; ++s) {
-    if (budget.status() != WorkStatus::Ready) return false;
+    if (budget.status() != WorkStatus::Ready) {
+      return false;
+    }
     const auto times = SpanTimes(spline, s);
     const double dt = times.second - times.first;
     const auto p = bezierSpan(spline, s);
     double d[4];
-    for (int i = 0; i < 4; ++i) d[i] = (p[i] - gate.center).dot(gate.normal);
-    if (*std::min_element(d, d + 4) > tol || *std::max_element(d, d + 4) < -tol) continue;
+    for (int i = 0; i < 4; ++i) {
+      d[i] = (p[i] - gate.center).dot(gate.normal);
+    }
+    if (*std::min_element(d, d + 4) > tol || *std::max_element(d, d + 4) < -tol) {
+      continue;
+    }
     const double a = -d[0] + 3 * d[1] - 3 * d[2] + d[3];
     const double b = 3 * d[0] - 6 * d[1] + 3 * d[2], c = -3 * d[0] + 3 * d[1], offset = d[0];
     auto f = [&](double u) { return ((a * u + b) * u + c) * u + offset; };
@@ -152,12 +184,17 @@ bool CheckGate(const Bspline& spline, const Gate& gate, const PlanningConfig& co
       const double discriminant = 4 * b * b - 12 * a * c;
       if (discriminant >= 0) {
         const double root = std::sqrt(discriminant);
-        for (double u : {(-2 * b - root) / (6 * a), (-2 * b + root) / (6 * a)})
-          if (u > 0 && u < 1) limits.push_back(u);
+        for (double u : {(-2 * b - root) / (6 * a), (-2 * b + root) / (6 * a)}) {
+          if (u > 0 && u < 1) {
+            limits.push_back(u);
+          }
+        }
       }
     } else if (std::abs(b) > 1e-12) {
       const double u = -c / (2 * b);
-      if (u > 0 && u < 1) limits.push_back(u);
+      if (u > 0 && u < 1) {
+        limits.push_back(u);
+      }
     }
     std::sort(limits.begin(), limits.end());
     limits.erase(std::unique(limits.begin(), limits.end(),
@@ -165,27 +202,40 @@ bool CheckGate(const Bspline& spline, const Gate& gate, const PlanningConfig& co
                  limits.end());
     auto add = [&](double u) {
       const double derivative = (3 * a * u + 2 * b) * u + c;
-      if (derivative <= tol) return false;
+      if (derivative <= tol) {
+        return false;
+      }
       const double time = times.first + u * dt;
-      if (crossings.empty() || std::abs(time - crossings.back()) > 1e-7 * std::max(1.0, dt))
+      if (crossings.empty() || std::abs(time - crossings.back()) > 1e-7 * std::max(1.0, dt)) {
         crossings.push_back(time);
+      }
       return true;
     };
-    for (double u : limits)
-      if (std::abs(f(u)) <= tol && !add(u)) return false;
+    for (double u : limits) {
+      if (std::abs(f(u)) <= tol && !add(u)) {
+        return false;
+      }
+    }
     for (std::size_t i = 1; i < limits.size(); ++i) {
       double low = limits[i - 1], high = limits[i], fl = f(low), fh = f(high);
-      if (std::abs(fl) <= tol || std::abs(fh) <= tol || (fl < 0) == (fh < 0)) continue;
+      if (std::abs(fl) <= tol || std::abs(fh) <= tol || (fl < 0) == (fh < 0)) {
+        continue;
+      }
       for (int iteration = 0; iteration < 50; ++iteration) {
-        if (budget.status() != WorkStatus::Ready) return false;
+        if (budget.status() != WorkStatus::Ready) {
+          return false;
+        }
         const double mid = (low + high) / 2, fm = f(mid);
         if ((fm < 0) == (fl < 0)) {
           low = mid;
           fl = fm;
-        } else
+        } else {
           high = mid;
+        }
       }
-      if (!add((low + high) / 2)) return false;
+      if (!add((low + high) / 2)) {
+        return false;
+      }
     }
   }
   std::sort(crossings.begin(), crossings.end());
@@ -194,8 +244,9 @@ bool CheckGate(const Bspline& spline, const Gate& gate, const PlanningConfig& co
                   crossings.end());
   report.gate_crossings = static_cast<int>(crossings.size());
   if (crossings.size() != 1 || (spline.evaluate(0) - gate.center).dot(gate.normal) >= -tol ||
-      (spline.evaluate(spline.duration()) - gate.center).dot(gate.normal) <= tol)
+      (spline.evaluate(spline.duration()) - gate.center).dot(gate.normal) <= tol) {
     return false;
+  }
   const Vec3 local = spline.evaluate(crossings.front()) - gate.center;
   const double width = gate.half_width - gate.u.cwiseAbs().dot(config.half_extent);
   const double height = gate.half_height - gate.v.cwiseAbs().dot(config.half_extent);
@@ -203,6 +254,7 @@ bool CheckGate(const Bspline& spline, const Gate& gate, const PlanningConfig& co
 }
 }  // namespace
 
+// 依次验收端点 p/v/a、三维动力学上界、完整曲线碰撞及可选门约束。
 ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, const Bspline& spline,
                                                const PlanningRequest& r, const PlanningConfig& c,
                                                WorkBudget budget) const {
@@ -216,11 +268,14 @@ ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, cons
     return budget.status() == WorkStatus::Cancelled ? ValidationStatus::Cancelled
                                                     : ValidationStatus::Timeout;
   };
-  if (budget.status() != WorkStatus::Ready) return finish(interrupted(), "validation interrupted");
+  if (budget.status() != WorkStatus::Ready) {
+    return finish(interrupted(), "validation interrupted");
+  }
   try {
     validateConfig(c);
-    if ((view.halfExtent().array() != c.half_extent.array()).any())
+    if ((view.halfExtent().array() != c.half_extent.array()).any()) {
       return finish(ValidationStatus::InvalidInput, "view/config body geometry mismatch");
+    }
     auto geometry_request = r;
     geometry_request.gate.reset();
     validateRequest(geometry_request, c);
@@ -241,30 +296,35 @@ ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, cons
                     (velocity.evaluate(time) - state.velocity).norm(),
                     (acceleration.evaluate(time) - state.acceleration).norm()});
     }
-    if (!std::isfinite(report.boundary_error) || report.boundary_error > c.boundary_tolerance)
+    if (!std::isfinite(report.boundary_error) || report.boundary_error > c.boundary_tolerance) {
       return finish(ValidationStatus::BoundaryMismatch, "endpoint p/v/a mismatch");
+    }
     const auto bounds = spline.normBounds();
     report.speed_bound = bounds.first;
     report.acceleration_bound = bounds.second;
     if (bounds.first > c.max_velocity * (1 + 1e-9) ||
-        bounds.second > c.max_acceleration * (1 + 1e-9))
+        bounds.second > c.max_acceleration * (1 + 1e-9)) {
       return finish(ValidationStatus::DynamicsExceeded,
                     "3D derivative convex-hull bound exceeds limit");
+    }
     report.status = ValidationStatus::Valid;
     CurveChecker checker{view, c, budget, report};
     for (int i = 0; i < spline.controlPoints().cols() - 3; ++i) {
       const auto times = SpanTimes(spline, i);
-      if (!checker.check(bezierSpan(spline, i), i, times.first, times.second, 0))
+      if (!checker.check(bezierSpan(spline, i), i, times.first, times.second, 0)) {
         return finish(report.status, "whole-curve conservative collision validation rejected");
+      }
     }
     if (r.gate && !CheckGate(spline, *r.gate, c, budget, report)) {
-      if (budget.status() != WorkStatus::Ready)
+      if (budget.status() != WorkStatus::Ready) {
         return finish(interrupted(), "gate validation interrupted");
+      }
       return finish(ValidationStatus::GateNotSatisfied,
                     "expected one forward crossing inside body-shrunk gate");
     }
-    if (budget.status() != WorkStatus::Ready)
+    if (budget.status() != WorkStatus::Ready) {
       return finish(interrupted(), "validation interrupted");
+    }
     return finish(ValidationStatus::Valid,
                   "whole curve, endpoint states, dynamics and gate verified");
   } catch (const std::exception& e) {

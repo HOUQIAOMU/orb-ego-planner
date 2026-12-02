@@ -16,9 +16,9 @@ bool InBounds(const Index& index, const Index& dimensions) {
   return (index.array() >= 0).all() && (index.array() < dimensions.array()).all();
 }
 
+// 按 x/y/z 展平体素索引，z 为连续轴，与快照文件中的数组顺序一致。
 std::size_t Address(const Index& index, const Index& dimensions) {
-  return (static_cast<std::size_t>(index.x()) * dimensions.y() + index.y()) *
-             dimensions.z() +
+  return (static_cast<std::size_t>(index.x()) * dimensions.y() + index.y()) * dimensions.z() +
          index.z();
 }
 
@@ -30,9 +30,8 @@ double Milliseconds(TimePoint begin, TimePoint end) {
   return std::chrono::duration<double, std::milli>(end - begin).count();
 }
 
-std::optional<Index> IndexOf(const Vec3& point,
-                             const Vec3& origin,
-                             const Index& dimensions,
+// 将世界坐标转换成体素索引，转换前先拒绝非有限值与地图外坐标。
+std::optional<Index> IndexOf(const Vec3& point, const Vec3& origin, const Index& dimensions,
                              double resolution) {
   if (!point.allFinite()) {
     return std::nullopt;
@@ -52,11 +51,12 @@ struct Layout {
   std::size_t voxel_count = 0;
 };
 
+// 在分配内存前检查地图几何、体素总量和预算，并计算膨胀所需的格数。
 Layout ValidatedLayout(const Config& config) {
   const auto finite = [](double value) { return std::isfinite(value); };
 
-  if (!config.size.allFinite() || !(config.size.array() > 0).all() ||
-      !finite(config.resolution) || config.resolution <= 0 || !config.inflation.allFinite() ||
+  if (!config.size.allFinite() || !(config.size.array() > 0).all() || !finite(config.resolution) ||
+      config.resolution <= 0 || !config.inflation.allFinite() ||
       (config.inflation.array() < 0).any() || config.frame_id.empty() ||
       config.frame_id.size() > 256 || !finite(config.min_ray_length) ||
       !finite(config.max_ray_length) || config.min_ray_length < 0 ||
@@ -64,8 +64,7 @@ Layout ValidatedLayout(const Config& config) {
       config.max_age_sec <= 0 || config.max_rays == 0 || config.max_rays > 100'000'000 ||
       !(0 < config.p_min && config.p_min <= config.p_free && config.p_free < 0.5 &&
         0.5 < config.p_occ && config.p_occ <= config.p_max && config.p_max < 1) ||
-      !(0.5 < config.p_hit && config.p_hit < 1 && 0 < config.p_miss &&
-        config.p_miss < 0.5)) {
+      !(0.5 < config.p_hit && config.p_hit < 1 && 0 < config.p_miss && config.p_miss < 0.5)) {
     throw std::invalid_argument("invalid occupancy configuration");
   }
 
@@ -102,7 +101,9 @@ Layout ValidatedLayout(const Config& config) {
 
 }  // namespace
 
-void validateConfig(const Config& config) { (void)ValidatedLayout(config); }
+void validateConfig(const Config& config) {
+  (void)ValidatedLayout(config);
+}
 
 struct MapControl {
   mutable std::mutex mutex;
@@ -111,15 +112,16 @@ struct MapControl {
   SourceStamp source;
   std::shared_ptr<const MapSnapshot> latest;
 
+  // 调用方持有控制块锁；同时检查地图来源、epoch、失效状态和主机时间年龄。
   bool Usable(const std::shared_ptr<const MapSnapshot>& snapshot, TimePoint now) const {
     return snapshot && status.accepting && status.valid &&
-           snapshot->metadata().epoch == status.epoch &&
-           snapshot->metadata().source == source && now >= snapshot->metadata().received &&
-           std::chrono::duration<double>(now - snapshot->metadata().received).count() <=
-               max_age;
+           snapshot->metadata().epoch == status.epoch && snapshot->metadata().source == source &&
+           now >= snapshot->metadata().received &&
+           std::chrono::duration<double>(now - snapshot->metadata().received).count() <= max_age;
   }
 };
 
+// 按世界坐标查询原始占据状态和膨胀标志，地图外返回 Outside。
 VoxelQuery MapSnapshot::query(const Vec3& point) const {
   const auto index = worldToIndex(point);
   return index ? query(*index) : VoxelQuery{};
@@ -134,17 +136,18 @@ VoxelQuery MapSnapshot::query(const Index& index) const {
   return {static_cast<VoxelState>(states_[offset]), inflated_[offset] != 0};
 }
 
+// 将原始占据状态、膨胀层和调用方的未知空间策略组合成阻挡判定。
 bool MapSnapshot::isBlocked(const Vec3& point, UnknownPolicy policy) const {
   const VoxelQuery result = query(point);
   return result.state == VoxelState::Outside || result.state == VoxelState::Occupied ||
-         result.inflated ||
-         (result.state == VoxelState::Unknown && policy == UnknownPolicy::Block);
+         result.inflated || (result.state == VoxelState::Unknown && policy == UnknownPolicy::Block);
 }
 
 std::optional<Index> MapSnapshot::worldToIndex(const Vec3& point) const {
   return IndexOf(point, origin_, dimensions_, resolution_);
 }
 
+// 返回体素中心的世界坐标，越界索引会抛出异常。
 Vec3 MapSnapshot::indexToWorld(const Index& index) const {
   if (!InBounds(index, dimensions_)) {
     throw std::out_of_range("voxel index outside map");
@@ -152,9 +155,9 @@ Vec3 MapSnapshot::indexToWorld(const Index& index) const {
   return origin_ + (index.cast<double>() + Vec3::Constant(0.5)) * resolution_;
 }
 
+// 遍历半开索引区间中的体素，并把中心坐标与占据查询结果传给回调。
 void MapSnapshot::forEach(
-    const Index& minimum,
-    const Index& maximum_exclusive,
+    const Index& minimum, const Index& maximum_exclusive,
     const std::function<void(const Index&, const Vec3&, VoxelQuery)>& callback) const {
   if ((minimum.array() < 0).any() || (maximum_exclusive.array() < minimum.array()).any() ||
       (maximum_exclusive.array() > dimensions_.array()).any()) {
@@ -171,18 +174,20 @@ void MapSnapshot::forEach(
   }
 }
 
+// 获取当前可用快照的只读租约；失效或超龄时返回空指针。
 std::shared_ptr<const MapSnapshot> MapReader::acquire(TimePoint now) const {
   std::lock_guard<std::mutex> lock(control_->mutex);
   return control_->Usable(control_->latest, now) ? control_->latest : nullptr;
 }
 
+// 保留最新已发布快照供显示；调用方另行判断其时效与有效性。
 std::shared_ptr<const MapSnapshot> MapReader::latestForDisplay() const {
   std::lock_guard<std::mutex> lock(control_->mutex);
   return control_->latest;
 }
 
-bool MapReader::isUsable(const std::shared_ptr<const MapSnapshot>& snapshot,
-                         TimePoint now) const {
+// 检查指定租约是否仍属于有效地图上下文，并满足当前的年龄限制。
+bool MapReader::isUsable(const std::shared_ptr<const MapSnapshot>& snapshot, TimePoint now) const {
   std::lock_guard<std::mutex> lock(control_->mutex);
   return control_->Usable(snapshot, now);
 }
@@ -237,9 +242,11 @@ struct OccupancyMapper::Impl {
     std::atomic<bool> busy{false};
   };
 
+  // 固定数量的发布槽随租约释放后复用，避免读端长期持有导致无界分配。
   std::array<std::shared_ptr<Slot>, 3> pool;
   std::shared_ptr<MapControl> control = std::make_shared<MapControl>();
 
+  // 预分配融合工作区与三个发布槽，减少逐帧分配和快照发布的开销。
   explicit Impl(const Config& cfg) : config(cfg) {
     const Layout layout = ValidatedLayout(config);
     dimensions = layout.dimensions;
@@ -273,6 +280,7 @@ struct OccupancyMapper::Impl {
     control->max_age = config.max_age_sec;
   }
 
+  // 合并本帧对一个体素的命中/空闲投票，并只把该体素加入一次更新列表。
   void Vote(const Index& index, bool hit) {
     if (!InBounds(index, dimensions)) {
       return;
@@ -287,6 +295,7 @@ struct OccupancyMapper::Impl {
     votes[offset] += hit ? 1 : -1;
   }
 
+  // 在有效射线区间执行体素遍历，累计沿途空闲票和有效末端命中票。
   bool Ray(const Vec3& camera, const Ray& ray) {
     if (!ray.endpoint.allFinite()) {
       return false;
@@ -301,8 +310,7 @@ struct OccupancyMapper::Impl {
     bool hit = ray.hit && length <= config.max_ray_length;
     const Vec3 endpoint_world =
         camera + direction_to_endpoint * (std::min(length, config.max_ray_length) / length);
-    const auto endpoint_index =
-        IndexOf(endpoint_world, origin, dimensions, config.resolution);
+    const auto endpoint_index = IndexOf(endpoint_world, origin, dimensions, config.resolution);
     if (!endpoint_index) {
       hit = false;
     }
@@ -342,10 +350,10 @@ struct OccupancyMapper::Impl {
     Vec3 first = start_grid + enter * grid_direction;
     Vec3 last = start_grid + leave * grid_direction;
     for (int axis = 0; axis < 3; ++axis) {
-      first[axis] = std::clamp(first[axis], 0.0,
-                               std::nextafter(static_cast<double>(dimensions[axis]), 0.0));
-      last[axis] = std::clamp(last[axis], 0.0,
-                              std::nextafter(static_cast<double>(dimensions[axis]), 0.0));
+      first[axis] =
+          std::clamp(first[axis], 0.0, std::nextafter(static_cast<double>(dimensions[axis]), 0.0));
+      last[axis] =
+          std::clamp(last[axis], 0.0, std::nextafter(static_cast<double>(dimensions[axis]), 0.0));
     }
 
     Index index = first.array().floor().cast<int>();
@@ -356,12 +364,11 @@ struct OccupancyMapper::Impl {
     Index step;
     for (int axis = 0; axis < 3; ++axis) {
       step[axis] = (walk[axis] > 0) - (walk[axis] < 0);
-      t_delta[axis] = step[axis] == 0 ? std::numeric_limits<double>::infinity()
-                                      : 1.0 / std::abs(walk[axis]);
-      t_max[axis] = step[axis] > 0
-                        ? (index[axis] + 1 - first[axis]) / walk[axis]
-                        : step[axis] < 0 ? (index[axis] - first[axis]) / walk[axis]
-                                         : std::numeric_limits<double>::infinity();
+      t_delta[axis] =
+          step[axis] == 0 ? std::numeric_limits<double>::infinity() : 1.0 / std::abs(walk[axis]);
+      t_max[axis] = step[axis] > 0   ? (index[axis] + 1 - first[axis]) / walk[axis]
+                    : step[axis] < 0 ? (index[axis] - first[axis]) / walk[axis]
+                                     : std::numeric_limits<double>::infinity();
     }
 
     const std::size_t limit =
@@ -392,6 +399,7 @@ struct OccupancyMapper::Impl {
     return true;
   }
 
+  // 先按观测与概率阈值分类，再对 Occupied 体素生成独立的盒形膨胀层。
   void ClassifyAndInflate() {
     std::fill(inflated.begin(), inflated.end(), 0);
 
@@ -417,8 +425,7 @@ struct OccupancyMapper::Impl {
           }
 
           const Index minimum = (index - inflation_steps).cwiseMax(Index::Zero());
-          const Index maximum =
-              (index + inflation_steps).cwiseMin(dimensions - Index::Ones());
+          const Index maximum = (index + inflation_steps).cwiseMin(dimensions - Index::Ones());
           for (int xx = minimum.x(); xx <= maximum.x(); ++xx) {
             for (int yy = minimum.y(); yy <= maximum.y(); ++yy) {
               for (int zz = minimum.z(); zz <= maximum.z(); ++zz) {
@@ -432,23 +439,27 @@ struct OccupancyMapper::Impl {
   }
 };
 
-OccupancyMapper::OccupancyMapper(const Config& config)
-    : impl_(std::make_unique<Impl>(config)) {}
+OccupancyMapper::OccupancyMapper(const Config& config) : impl_(std::make_unique<Impl>(config)) {
+}
 
 OccupancyMapper::~OccupancyMapper() = default;
 
-MapReader OccupancyMapper::reader() const { return MapReader(impl_->control); }
+MapReader OccupancyMapper::reader() const {
+  return MapReader(impl_->control);
+}
 
-const Config& OccupancyMapper::config() const { return impl_->config; }
+const Config& OccupancyMapper::config() const {
+  return impl_->config;
+}
 
+// 切换地图 epoch 和世界坐标覆盖范围，清空融合状态并撤销旧图的可用性。
 void OccupancyMapper::reset(SourceStamp source, const Vec3& center) {
   auto& impl = *impl_;
   if (!center.allFinite()) {
     throw std::invalid_argument("nonfinite map center");
   }
 
-  const Vec3 origin =
-      center - impl.dimensions.cast<double>() * impl.config.resolution / 2.0;
+  const Vec3 origin = center - impl.dimensions.cast<double>() * impl.config.resolution / 2.0;
   if (!origin.allFinite()) {
     throw std::invalid_argument("map origin overflow");
   }
@@ -472,6 +483,7 @@ void OccupancyMapper::reset(SourceStamp source, const Vec3& center) {
   std::fill(impl.states.begin(), impl.states.end(), 0);
 }
 
+// 通过共享控制块立即使读端失效，原因用于显示和规划诊断。
 void OccupancyMapper::invalidate(const std::string& reason) {
   auto& control = *impl_->control;
   std::lock_guard<std::mutex> lock(control.mutex);
@@ -481,6 +493,7 @@ void OccupancyMapper::invalidate(const std::string& reason) {
   control.status.reason = reason;
 }
 
+// 校验帧来源、时间和射线，融合投票并发布只读快照；发布槽忙时保留诊断结果。
 UpdateResult OccupancyMapper::integrate(const RayObservation& observation, TimePoint now) {
   auto& impl = *impl_;
   UpdateResult result;
@@ -503,14 +516,13 @@ UpdateResult OccupancyMapper::integrate(const RayObservation& observation, TimeP
   }
 
   if (now < observation.received ||
-      std::chrono::duration<double>(now - observation.received).count() >
-          impl.config.max_age_sec) {
+      std::chrono::duration<double>(now - observation.received).count() > impl.config.max_age_sec) {
     result.reason = "stale/future observation";
     return result;
   }
 
-  if (impl.have_frame && (observation.frame_index <= impl.last_frame ||
-                          observation.timestamp_sec <= impl.last_time)) {
+  if (impl.have_frame &&
+      (observation.frame_index <= impl.last_frame || observation.timestamp_sec <= impl.last_time)) {
     result.reason = "nonmonotonic observation";
     return result;
   }
@@ -567,10 +579,9 @@ UpdateResult OccupancyMapper::integrate(const RayObservation& observation, TimeP
     // A fresh ownership block per publication makes old weak_ptrs expire, even
     // though the same bounded backing arrays are reused by a later lease.
     try {
-      slot = std::shared_ptr<MapSnapshot>(
-          storage->data.get(), [storage](MapSnapshot*) {
-            storage->busy.store(false, std::memory_order_release);
-          });
+      slot = std::shared_ptr<MapSnapshot>(storage->data.get(), [storage](MapSnapshot*) {
+        storage->busy.store(false, std::memory_order_release);
+      });
     } catch (...) {
       storage->busy.store(false, std::memory_order_release);
       throw;

@@ -16,20 +16,22 @@ namespace {
 
 using Bytes = std::vector<std::uint8_t>;
 
+// 按固定的小端序追加整数，避免依赖主机字节序和结构体填充。
 void AppendUint(Bytes& bytes, std::uint64_t value, int width = 8) {
   for (int i = 0; i < width; ++i) {
     bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
   }
 }
 
+// 将 IEEE754 double 的位模式按小端序写入快照。
 void AppendDouble(Bytes& bytes, double value) {
-  static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
-                "IEEE754 required");
+  static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559, "IEEE754 required");
   std::uint64_t bits = 0;
   std::memcpy(&bits, &value, sizeof(bits));
   AppendUint(bytes, bits);
 }
 
+// 计算文件前缀的 FNV-1a 校验值，用于检测快照损坏。
 std::uint64_t Hash(const Bytes& bytes, std::size_t length) {
   std::uint64_t hash = 14695981039346656037ULL;
   for (std::size_t i = 0; i < length; ++i) {
@@ -43,6 +45,7 @@ struct Cursor {
   const Bytes& bytes;
   std::size_t at = 0;
 
+  // 从当前位置读取定宽小端整数；截断输入会在读取前被拒绝。
   std::uint64_t Get(int width = 8) {
     if (width < 0 || at + static_cast<std::size_t>(width) > bytes.size()) {
       throw std::runtime_error("truncated snapshot");
@@ -55,6 +58,7 @@ struct Cursor {
     return value;
   }
 
+  // 还原 double，并拒绝非有限的快照几何参数。
   double Number() {
     const std::uint64_t bits = Get();
     double value = 0.0;
@@ -66,6 +70,7 @@ struct Cursor {
   }
 };
 
+// 保存前拒绝覆盖现有产物，避免破坏之前的实验记录。
 void EnsureAbsent(const std::filesystem::path& path) {
   if (std::filesystem::exists(path)) {
     throw std::runtime_error("refusing to overwrite: " + path.string());
@@ -75,6 +80,7 @@ void EnsureAbsent(const std::filesystem::path& path) {
 }  // namespace
 
 struct SnapshotIO {
+  // 序列化几何、版本和体素数组，写入临时文件后再重命名为正式快照。
   static void save(const MapSnapshot& snapshot, const std::filesystem::path& path) {
     EnsureAbsent(path);
 
@@ -127,6 +133,7 @@ struct SnapshotIO {
     }
   }
 
+  // 校验文件结构、体素预算及校验值后重建只读快照。
   static std::shared_ptr<const MapSnapshot> load(const std::filesystem::path& path,
                                                  std::size_t maximum) {
     if (maximum == 0 || maximum > 100'000'000) {
@@ -143,8 +150,7 @@ struct SnapshotIO {
     Bytes bytes(static_cast<std::size_t>(size));
     std::ifstream input(path, std::ios::binary);
     input.exceptions(std::ios::failbit | std::ios::badbit);
-    input.read(reinterpret_cast<char*>(bytes.data()),
-               static_cast<std::streamsize>(bytes.size()));
+    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 
     Cursor checksum{bytes, bytes.size() - 8};
     if (checksum.Get() != Hash(bytes, bytes.size() - 8)) {
@@ -198,23 +204,19 @@ struct SnapshotIO {
 
     const auto frame_id_length = cursor.Get(4);
     const auto frame_id_size = static_cast<std::size_t>(frame_id_length);
-    if (frame_id_length == 0 || frame_id_length > 256 ||
-        cursor.at + frame_id_size > bytes.size()) {
+    if (frame_id_length == 0 || frame_id_length > 256 || cursor.at + frame_id_size > bytes.size()) {
       throw std::runtime_error("invalid snapshot frame id");
     }
-    metadata.frame_id.assign(bytes.begin() + cursor.at,
-                             bytes.begin() + cursor.at + frame_id_size);
+    metadata.frame_id.assign(bytes.begin() + cursor.at, bytes.begin() + cursor.at + frame_id_size);
     cursor.at += frame_id_size;
 
     if (cursor.Get() != count || cursor.at + 2 * count + 8 != bytes.size()) {
       throw std::runtime_error("snapshot payload length mismatch");
     }
 
-    snapshot->states_.assign(bytes.begin() + cursor.at,
-                             bytes.begin() + cursor.at + count);
+    snapshot->states_.assign(bytes.begin() + cursor.at, bytes.begin() + cursor.at + count);
     cursor.at += count;
-    snapshot->inflated_.assign(bytes.begin() + cursor.at,
-                               bytes.begin() + cursor.at + count);
+    snapshot->inflated_.assign(bytes.begin() + cursor.at, bytes.begin() + cursor.at + count);
     for (std::size_t i = 0; i < count; ++i) {
       if (snapshot->states_[i] > static_cast<std::uint8_t>(VoxelState::Occupied) ||
           snapshot->inflated_[i] > 1) {
@@ -227,18 +229,19 @@ struct SnapshotIO {
   }
 };
 
+// 通过统一序列化实现保存快照，并保留拒绝覆盖的文件契约。
 void saveSnapshot(const MapSnapshot& snapshot, const std::filesystem::path& path) {
   SnapshotIO::save(snapshot, path);
 }
 
+// 按调用方指定的体素上限加载历史快照。
 std::shared_ptr<const MapSnapshot> loadSnapshot(const std::filesystem::path& path,
                                                 std::size_t max_voxels) {
   return SnapshotIO::load(path, max_voxels);
 }
 
-void exportPly(const MapSnapshot& snapshot,
-               const std::filesystem::path& path,
-               bool inflated) {
+// 导出占据或膨胀体素的中心点，便于检查地图覆盖和障碍外廓。
+void exportPly(const MapSnapshot& snapshot, const std::filesystem::path& path, bool inflated) {
   EnsureAbsent(path);
 
   std::size_t count = 0;
@@ -251,8 +254,8 @@ void exportPly(const MapSnapshot& snapshot,
 
   std::ofstream output(path);
   output.exceptions(std::ios::failbit | std::ios::badbit);
-  output << "ply\nformat ascii 1.0\ncomment voxel centers in "
-         << snapshot.metadata().frame_id << " meters\nelement vertex " << count
+  output << "ply\nformat ascii 1.0\ncomment voxel centers in " << snapshot.metadata().frame_id
+         << " meters\nelement vertex " << count
          << "\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
          << std::setprecision(9);
 

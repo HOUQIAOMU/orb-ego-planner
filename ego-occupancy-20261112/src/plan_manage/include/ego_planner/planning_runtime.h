@@ -10,6 +10,7 @@
 
 namespace ego_planner {
 
+// 应用提供的当前输入，received 使用主机单调时钟，odometry 与相机帧绑定。
 struct RuntimeState {
   ego_occupancy::SourceStamp source;
   Eigen::Isometry3d T_world_camera = Eigen::Isometry3d::Identity();
@@ -18,16 +19,21 @@ struct RuntimeState {
   bool valid = false;
   std::optional<ego_odometry::OdometryState> odometry;
 };
+
 struct RuntimeOptions {
   double max_state_age_sec = 0.5;
   int budget_ms = 200;
   int retry_interval_ms = 500;
 };
+
+// 待自动提交的一次世界坐标任务，等待地图和里程计就绪后消费。
 struct MissionStart {
   Vec3 goal_m;
   std::string frame_id;
   std::optional<double> yaw_rad;
 };
+
+// 保存实际检查起点的快照版本与自由空间结论，便于定位 StartBlocked。
 struct MissionStartCheck {
   ego_occupancy::Metadata map;
   std::uint64_t state_id = 0;
@@ -39,6 +45,8 @@ struct MissionStartCheck {
 };
 enum class TrajectoryValidity { Invalid, PendingValidation, Ready };
 const char* toString(TrajectoryValidity validity);
+
+// 候选冻结请求、求解版本和最新复核结果，不持有地图租约。
 struct RuntimeCandidate {
   std::uint64_t candidate_id = 0;
   std::uint64_t frozen_state_id = 0;
@@ -49,6 +57,8 @@ struct RuntimeCandidate {
   bool odometry_start = false;
   double reference_yaw_rad = 0;
 };
+
+// 给显示和日志使用的值视图，读取时会重新评估地图与状态时效。
 struct RuntimeView {
   PlanningState state = PlanningState::WaitMap;
   TrajectoryValidity validity = TrajectoryValidity::Invalid;
@@ -68,6 +78,7 @@ struct RuntimeView {
   std::size_t revalidation_count = 0;
   std::size_t discarded_count = 0;
 };
+
 struct RuntimeEvent {
   std::string kind;
   RuntimeView view;
@@ -85,8 +96,10 @@ class PlanningRuntime {
   ~PlanningRuntime();
   PlanningRuntime(const PlanningRuntime&) = delete;
   PlanningRuntime& operator=(const PlanningRuntime&) = delete;
+  // 由应用线程推送输入，失效状态会撤销当前任务。
   void updateState(const RuntimeState& state);
   bool submit(PlanningRequest request);
+  // 目标保持世界坐标，起点位置和速度由当前里程计填充。
   bool submitFromOdometry(PlanningRequest request);
   bool triggerFromOdometry(double goal_depth_m = 0.9);
   /// 相机光轴前方短段，只作静止几何探针，起点不是相机原点。

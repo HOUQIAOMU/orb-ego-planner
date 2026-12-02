@@ -16,6 +16,7 @@ const char* toString(CandidateSource source) {
   }
   return "None";
 }
+
 const char* toString(PlanStatus s) {
   switch (s) {
     case PlanStatus::Success:
@@ -43,10 +44,14 @@ const char* toString(PlanStatus s) {
   }
   return "InvalidInput";
 }
+
 namespace {
+// 统一把单调时钟耗时转换为毫秒，用于各规划阶段统计。
 double Elapsed(Clock::time_point from) {
   return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
 }
+
+// 根据初始控制点包围盒和尝试次数扩展搜索范围，并限制在快照内。
 Roi MakeRoi(const ego_occupancy::MapSnapshot& map, const Bspline& seed,
             const PlanningConfig& config, int attempt) {
   Vec3 low = seed.controlPoints().rowwise().minCoeff(),
@@ -60,8 +65,9 @@ Roi MakeRoi(const ego_occupancy::MapSnapshot& map, const Bspline& seed,
   Roi roi;
   for (int axis = 0; axis < 3; ++axis) {
     const double l = std::floor(minimum[axis]), h = std::ceil(maximum[axis]) + 1;
-    if (!std::isfinite(l) || !std::isfinite(h))
+    if (!std::isfinite(l) || !std::isfinite(h)) {
       throw std::invalid_argument("nonfinite planning ROI");
+    }
     roi.minimum[axis] =
         static_cast<int>(std::clamp(l, 0.0, static_cast<double>(map.dimensions()[axis])));
     roi.maximum_exclusive[axis] =
@@ -71,6 +77,7 @@ Roi MakeRoi(const ego_occupancy::MapSnapshot& map, const Bspline& seed,
 }
 }  // namespace
 
+// 在一份固定快照和共享预算中完成初值、碰撞代理、优化、重定时与最终验收。
 PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot,
                              const PlanningRequest& request, const PlanningConfig& config,
                              WorkBudget budget) const {
@@ -80,43 +87,53 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
     result.status = status;
     result.reason = reason;
     result.timings.total_ms = Elapsed(began);
-    if (status != PlanStatus::Success) result.trajectory.reset();
+    if (status != PlanStatus::Success) {
+      result.trajectory.reset();
+    }
     return result;
   };
   auto interrupted = [&]() {
     return budget.status() == WorkStatus::Cancelled ? PlanStatus::Cancelled : PlanStatus::Timeout;
   };
-  if (budget.status() != WorkStatus::Ready)
+  if (budget.status() != WorkStatus::Ready) {
     return finish(interrupted(), "request budget unavailable");
-  if (!snapshot) return finish(PlanStatus::InvalidInput, "no map snapshot");
+  }
+  if (!snapshot) {
+    return finish(PlanStatus::InvalidInput, "no map snapshot");
+  }
   result.planned_on = snapshot->metadata();
   try {
     validateRequest(request, config);
     auto time = Clock::now();
+    // 先生成满足运动边界的初值，再围绕它准备配置空间与局部搜索区域。
     const auto seed = SeedBuilder{}.build(request, config);
     result.timings.seed_ms = Elapsed(time);
     result.initial_spline = seed.spline;
     result.reference = seed.reference;
     const int attempts = config.allow_roi_expansion ? 2 : 1;
     for (int attempt = 0; attempt < attempts; ++attempt) {
-      if (budget.status() != WorkStatus::Ready)
+      if (budget.status() != WorkStatus::Ready) {
         return finish(interrupted(), "planning interrupted");
+      }
       result.roi = MakeRoi(*snapshot, seed.spline, config, attempt);
       ++result.roi_attempts;
       time = Clock::now();
       PlanningMapView view(snapshot, result.roi, config.half_extent, budget, config.max_roi_voxels);
       result.timings.view_ms += Elapsed(time);
-      if (!view.pointFree(request.start.position))
+      if (!view.pointFree(request.start.position)) {
         return finish(PlanStatus::StartBlocked, "start is not free in configuration space");
-      if (!view.pointFree(request.goal.position))
+      }
+      if (!view.pointFree(request.goal.position)) {
         return finish(PlanStatus::GoalBlocked, "goal is not free in configuration space");
+      }
       // 保留已完整证明可行的初值，防止平滑优化丢弃人工门的合法路线。
       time = Clock::now();
       const auto seed_validation =
           TrajectoryValidator{}.validate(view, seed.spline, request, config, budget);
       result.timings.validation_ms += Elapsed(time);
-      if (budget.status() != WorkStatus::Ready)
+      if (budget.status() != WorkStatus::Ready) {
         return finish(interrupted(), "seed validation interrupted");
+      }
       const bool feasible_seed = seed_validation.status == ValidationStatus::Valid;
       auto reject = [&](PlanStatus status, const std::string& reason) {
         if (feasible_seed && budget.status() == WorkStatus::Ready) {
@@ -124,8 +141,9 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
           const auto fallback =
               TrajectoryValidator{}.validate(view, seed.spline, request, config, budget);
           result.timings.validation_ms += Elapsed(validation_started);
-          if (budget.status() != WorkStatus::Ready)
+          if (budget.status() != WorkStatus::Ready) {
             return finish(interrupted(), "fallback validation interrupted");
+          }
           if (fallback.status == ValidationStatus::Valid) {
             result.validation = fallback;
             result.trajectory = seed.spline;
@@ -142,9 +160,11 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
       bool retry_roi = false;
       bool refine = false;
       int time_adjustments = 0;
+      // 每轮固定碰撞代理进行一次优化，再由独立验收器决定接受、重定时或重启。
       for (int round = 0; round <= config.max_restarts + config.max_time_adjustments; ++round) {
-        if (budget.status() != WorkStatus::Ready)
+        if (budget.status() != WorkStatus::Ready) {
           return finish(interrupted(), "planning interrupted");
+        }
         time = Clock::now();
         const auto built =
             CollisionConstraintBuilder{}.build(view, current, config, budget, forced);
@@ -152,7 +172,9 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
         result.astar_calls += built.astar_calls;
         result.collision_segments.insert(result.collision_segments.end(), built.segments.begin(),
                                          built.segments.end());
-        if (budget.status() != WorkStatus::Ready) return finish(interrupted(), built.reason);
+        if (budget.status() != WorkStatus::Ready) {
+          return finish(interrupted(), built.reason);
+        }
         if (built.status == ConstraintStatus::SearchFailed) {
           if (attempt + 1 < attempts) {
             retry_roi = true;
@@ -161,14 +183,17 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
           return finish(PlanStatus::NoPath,
                         built.reason + " (bounded ROI; not a global impossibility proof)");
         }
-        if (built.status == ConstraintStatus::ResourceLimit)
+        if (built.status == ConstraintStatus::ResourceLimit) {
           return finish(PlanStatus::ResourceLimit, built.reason);
+        }
         if (built.status != ConstraintStatus::NoCollision &&
-            built.status != ConstraintStatus::ConstraintsReady)
+            built.status != ConstraintStatus::ConstraintsReady) {
           return finish(PlanStatus::ConstraintFailure, built.reason);
+        }
         constraints.insert(constraints.end(), built.constraints.begin(), built.constraints.end());
-        if (constraints.size() > config.max_control_points * 64)
+        if (constraints.size() > config.max_control_points * 64) {
           return finish(PlanStatus::ResourceLimit, "too many accumulated collision proxies");
+        }
         time = Clock::now();
         const Bspline reference = current;
         const auto optimized = ReboundOptimizer{}.optimize(current, constraints, config, budget,
@@ -182,20 +207,24 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
         result.collision_cost = optimized.cost.collision;
         result.feasibility_cost = optimized.cost.feasibility;
         result.fitness_cost = optimized.cost.fitness;
-        if (result.evaluations == optimized.evaluations)
+        if (result.evaluations == optimized.evaluations) {
           result.initial_cost = optimized.initial_cost;
+        }
         result.final_cost = optimized.final_cost;
-        if (budget.status() != WorkStatus::Ready)
+        if (budget.status() != WorkStatus::Ready) {
           return finish(interrupted(), "optimizer interrupted");
-        if (!optimized.spline)
+        }
+        if (!optimized.spline) {
           return reject(PlanStatus::OptimizerFailure, toString(optimized.status));
+        }
         current = *optimized.spline;
         time = Clock::now();
         result.validation = TrajectoryValidator{}.validate(view, current, request, config, budget);
         result.timings.validation_ms += Elapsed(time);
         result.constraints = constraints;
-        if (budget.status() != WorkStatus::Ready)
+        if (budget.status() != WorkStatus::Ready) {
           return finish(interrupted(), "validation interrupted");
+        }
         if (result.validation.status == ValidationStatus::Valid) {
           result.trajectory = current;
           result.selected_candidate = CandidateSource::Optimized;
@@ -212,9 +241,10 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
               std::max({1.0, result.validation.speed_bound / config.max_velocity,
                         std::sqrt(result.validation.acceleration_bound / config.max_acceleration)});
           const double interval = uniformInterval(current) * scale;
-          if (current.duration() * scale > config.max_duration)
+          if (current.duration() * scale > config.max_duration) {
             return reject(PlanStatus::ValidationFailure,
                           "required duration exceeds experiment limit");
+          }
           Eigen::MatrixXd points = current.controlPoints();
           // 加时后重建运动边界，避免把实测v/a按1/r、1/r²悄悄缩小。
           enforceBoundary(points, interval, request.start, request.goal);
@@ -236,9 +266,10 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
         }
         return reject(PlanStatus::ValidationFailure, toString(result.validation.status));
       }
-      if (!retry_roi)
+      if (!retry_roi) {
         return reject(PlanStatus::ValidationFailure,
                       "bounded optimization restart count exhausted");
+      }
       // view和本轮工作区在此析构；下一次尝试不同时持有两个派生地图掩码。
     }
     return finish(PlanStatus::NoPath, "bounded ROI attempts exhausted");
@@ -247,7 +278,9 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
   } catch (const std::length_error& e) {
     return finish(PlanStatus::ResourceLimit, e.what());
   } catch (const std::exception& e) {
-    if (budget.status() != WorkStatus::Ready) return finish(interrupted(), e.what());
+    if (budget.status() != WorkStatus::Ready) {
+      return finish(interrupted(), e.what());
+    }
     return finish(PlanStatus::InvalidInput, e.what());
   }
 }

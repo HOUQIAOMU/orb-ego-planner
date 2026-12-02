@@ -21,6 +21,8 @@ enum class PlanStatus {
 const char* toString(PlanStatus status);
 enum class CandidateSource { None, Optimized, SeedFallback };
 const char* toString(CandidateSource source);
+
+// 各阶段耗时以毫秒计，同一轮的重启耗时累计到对应字段。
 struct PlanningTimings {
   double seed_ms = 0;
   double view_ms = 0;
@@ -29,6 +31,8 @@ struct PlanningTimings {
   double validation_ms = 0;
   double total_ms = 0;
 };
+
+// 单次求解的数值结果和诊断信息，地图版本由 planned_on 标识。
 struct PlanResult {
   PlanStatus status = PlanStatus::InvalidInput;
   std::string reason;
