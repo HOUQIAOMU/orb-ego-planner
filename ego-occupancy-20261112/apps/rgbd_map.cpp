@@ -223,6 +223,10 @@ int Run(int argc, char** argv) {
   Config config;
   std::vector<Input> inputs;
   int fps = 0;
+#ifdef EGO_HAS_PLANNER
+  std::optional<ego_planner::PlanningConfig> planning_config;
+  std::optional<ego_planner::app::MissionConfig> mission;
+#endif
 
   try {
     options = parseOptions(arguments);
@@ -269,9 +273,12 @@ int Run(int argc, char** argv) {
 #endif
 
 #ifdef EGO_HAS_PLANNER
-    if (!options.planning_config.empty()) {
-      const auto pc = ego_planner::app::loadPlanningConfig(options.planning_config);
-      ego_planner::validateConfig(pc);
+    if (!options.planning_config.empty())
+      planning_config = ego_planner::app::loadPlanningConfig(options.planning_config);
+    if (!options.mission_config.empty()) {
+      mission = ego_planner::app::loadMissionConfig(options.mission_config);
+      if (mission->frame_id != config.frame_id)
+        throw std::invalid_argument("mission frame_id does not match map frame_id");
     }
 #else
     if (!options.planning_config.empty())
@@ -306,12 +313,13 @@ int Run(int argc, char** argv) {
   MappingWorker mapping(config, camera, options.output / "mapping.csv");
 #ifdef EGO_HAS_PLANNER
   std::unique_ptr<ego_planner::app::OnlinePlanningSession> planning;
-  if (!options.planning_config.empty()) {
+  if (planning_config) {
     fs::copy_file(options.planning_config, options.output / "planning-config.yaml");
+    if (mission) fs::copy_file(options.mission_config, options.output / "mission-config.yaml");
     planning = std::make_unique<ego_planner::app::OnlinePlanningSession>(
-        mapping.reader(), ego_planner::app::loadPlanningConfig(options.planning_config),
+        mapping.reader(), *planning_config,
         options.output / "planning", options.probe_start_m, options.probe_goal_m,
-        options.odometry_start);
+        options.odometry_start, std::move(mission));
   }
 #endif
 

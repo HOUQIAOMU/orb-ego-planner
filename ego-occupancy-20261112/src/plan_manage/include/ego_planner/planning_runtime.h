@@ -23,6 +23,20 @@ struct RuntimeOptions {
   int budget_ms = 200;
   int retry_interval_ms = 500;
 };
+struct MissionStart {
+  Vec3 goal_m;
+  std::string frame_id;
+  std::optional<double> yaw_rad;
+};
+struct MissionStartCheck {
+  ego_occupancy::Metadata map;
+  std::uint64_t state_id = 0;
+  Vec3 position_m = Vec3::Zero();
+  ego_occupancy::VoxelState voxel_state = ego_occupancy::VoxelState::Outside;
+  std::optional<bool> point_free;
+  double state_age_ms = 0;
+  double map_age_ms = 0;
+};
 enum class TrajectoryValidity { Invalid, PendingValidation, Ready };
 const char* toString(TrajectoryValidity validity);
 struct RuntimeCandidate {
@@ -33,6 +47,7 @@ struct RuntimeCandidate {
   ego_occupancy::Metadata validated_on;
   ValidationReport latest_validation;
   bool odometry_start = false;
+  double reference_yaw_rad = 0;
 };
 struct RuntimeView {
   PlanningState state = PlanningState::WaitMap;
@@ -47,6 +62,7 @@ struct RuntimeView {
   double last_validation_ms = 0;
   bool has_task = false;
   std::optional<PlanningRequest> frozen_request;
+  std::optional<MissionStartCheck> mission_start_check;
   std::shared_ptr<const RuntimeCandidate> candidate;
   std::size_t solve_count = 0;
   std::size_t revalidation_count = 0;
@@ -64,7 +80,8 @@ class PlanningRuntime {
  public:
   using EventSink = std::function<void(const RuntimeEvent&)>;
   PlanningRuntime(ego_occupancy::MapReader reader, PlanningConfig config,
-                  RuntimeOptions options = {}, EventSink sink = {});
+                  RuntimeOptions options = {}, EventSink sink = {},
+                  std::optional<MissionStart> mission = std::nullopt);
   ~PlanningRuntime();
   PlanningRuntime(const PlanningRuntime&) = delete;
   PlanningRuntime& operator=(const PlanningRuntime&) = delete;

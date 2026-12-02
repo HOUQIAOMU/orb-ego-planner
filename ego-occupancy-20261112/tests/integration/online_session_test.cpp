@@ -66,6 +66,8 @@ int main() {
     CHECK(csv && mode);
     CHECK(std::filesystem::file_size(root / "events.jsonl") > 0);
     CHECK(std::filesystem::exists(root / "request-1-candidate-1/artifact-complete.json"));
+    CHECK(std::filesystem::exists(root / "request-1-candidate-1/sampled-trajectory.csv"));
+    CHECK(std::filesystem::exists(root / "request-1-candidate-1/trajectory-output.json"));
     const auto faultroot = root.string() + "-io-fault";
     app::OnlinePlanningSession broken(map.reader(), cfg, faultroot, .5, .9);
     std::filesystem::create_directory(std::filesystem::path(faultroot) / "request-1-candidate-1");
@@ -107,6 +109,92 @@ int main() {
     measured.update(moving.pose, 32, moving.odometry->received, moving.verified, moving.odometry);
     CHECK(measured.trigger());
     CHECK(measured.layer().start.isApprox(moving.odometry->position_w_m));
+
+    // Synthetic corridor. Exercise automatic XYZ submission without a viewer or a trigger.
+    auto mission_root = root.string() + "-mission";
+    auto mission_file = mission_root + ".yaml";
+    const std::string valid_mission =
+        "frame_id: slam_local\ngoal_m: [0.02, 0, 0.9]\nplanning_horizon_m: 1.5\n"
+        "replan_distance_m: 0.5\nno_replan_distance_m: 0.75\nyaw_rad: 0.2\n"
+        "start_from_rest: true\n";
+    for (const auto& invalid : {std::string("frame_id: camera\ngoal_m: [0,0,1]\n"),
+                                std::string("frame_id: slam_local\ngoal_m: [0,nan,1]\n"),
+                                std::string("frame_id: slam_local\ngoal_m: [0,0,1]\nreplan_distance_m: 0\n")}) {
+      std::ofstream(mission_file) << invalid;
+      bool rejected = false;
+      try {
+        app::loadMissionConfig(mission_file);
+      } catch (const std::invalid_argument&) {
+        rejected = true;
+      }
+      CHECK(rejected);
+    }
+    std::ofstream(mission_file) << valid_mission;
+    const auto mission_cfg = app::loadMissionConfig(mission_file);
+    CHECK(mission_cfg.start_from_rest && mission_cfg.yaw_rad == .2);
+    CHECK(mission_cfg.replan_distance_m == .5 && mission_cfg.no_replan_distance_m == .75);
+    ego_occupancy::OccupancyMapper mission_map(mc);
+    mission_map.reset(source, Vec3::Zero());
+    app::OnlinePlanningSession automatic(mission_map.reader(), cfg, mission_root, .5, .9, true,
+                                         mission_cfg);
+    const auto waitFor = [&](const auto& predicate) {
+      const auto end = Clock::now() + std::chrono::seconds(2);
+      while (!predicate() && Clock::now() < end)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      CHECK(predicate());
+    };
+    waitFor([&] { return automatic.layer().reason.find("map invalid/stale") != std::string::npos; });
+    auto mission_pose = moving.pose;
+    mission_pose.T_world_camera[14] = .35f;
+    automatic.update(mission_pose, 32, Clock::now(), false);
+    auto mission_odom = *moving.odometry;
+    mission_odom.position_w_m.z() = .35;
+    mission_odom.velocity_valid = false;
+    const auto publish = [&](int frame_id, bool cover_start) {
+      ego_occupancy::RayObservation o;
+      o.source = source;
+      o.frame_index = frame_id;
+      o.timestamp_sec = frame_id;
+      o.received = Clock::now();
+      for (int x = -4; x <= 4; ++x)
+        for (int y = -4; y <= 4; ++y)
+          o.rays.push_back({Vec3(cover_start ? x * .1 : 1.3, y * .1,
+                                 cover_start ? 1.3 : 0.), false});
+      CHECK(mission_map.integrate(o).published);
+    };
+    publish(1, false);
+    mission_odom.received = Clock::now();
+    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    waitFor([&] { return automatic.layer().reason.find("odometry pose and velocity") != std::string::npos; });
+    mission_odom.velocity_valid = true;
+    mission_odom.received = Clock::now();
+    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    waitFor([&] { return automatic.layer().reason.find("StartBlocked") != std::string::npos; });
+    CHECK(!automatic.layer().has_task);
+    for (int frame_id = 2; frame_id <= 4; ++frame_id) publish(frame_id, true);
+    mission_odom.received = Clock::now();
+    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    waitFor([&] { return automatic.layer().has_task; });
+    CHECK(automatic.layer().goal.isApprox(mission_cfg.goal_m));
+    waitFor([&] { return automatic.layer().ready; });
+    CHECK(!automatic.trigger());
+    automatic.clear();
+    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    automatic.stop();
+    std::ifstream mission_events(std::filesystem::path(mission_root) / "events.jsonl");
+    const std::string mission_log((std::istreambuf_iterator<char>(mission_events)), {});
+    const auto submitted = mission_log.find("\"kind\":\"MissionSubmitted\"");
+    CHECK(submitted != std::string::npos);
+    CHECK(mission_log.find("\"kind\":\"MissionSubmitted\"", submitted + 1) == std::string::npos);
+    CHECK(mission_log.find("\"point_free\":false") != std::string::npos);
+    CHECK(mission_log.find("\"point_free\":true") != std::string::npos);
+    CHECK(mission_log.find("\"kind\":\"Accepted\"") != std::string::npos);
+    std::ifstream attitude(std::filesystem::path(mission_root) /
+                           "request-1-candidate-1/attitude-reference.json");
+    const std::string attitude_log((std::istreambuf_iterator<char>(attitude)), {});
+    CHECK(attitude_log.find("\"yaw_rad\":0.2") != std::string::npos);
+    std::filesystem::remove_all(mission_root);
+    std::filesystem::remove(mission_file);
     moving_pose(1, 3) = -.5f;
     ego_pose_bridge::BeginFrame(1.26);
     ego_pose_bridge::Capture(4, 1.26, &identity, moving_pose.data(), 2, true);

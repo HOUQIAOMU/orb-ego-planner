@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "planning_io.h"
 #include "pose_bridge.h"
 
 namespace ego_planner::app {
@@ -13,7 +14,8 @@ class OnlinePlanningSession {
  public:
   OnlinePlanningSession(ego_occupancy::MapReader reader, PlanningConfig config,
                         const std::filesystem::path& directory, double start_m, double goal_m,
-                        bool odometry_start = false);
+                        bool odometry_start = false,
+                        std::optional<MissionConfig> mission = std::nullopt);
   ~OnlinePlanningSession();
   void update(const ego_pose_bridge::Record& pose, std::uint64_t capture_id,
               Clock::time_point received, bool verified,
@@ -30,6 +32,7 @@ class OnlinePlanningSession {
   std::filesystem::path directory_;
   double start_m_, goal_m_;
   bool odometry_start_;
+  bool mission_mode_;
   std::ofstream events_;
   std::unique_ptr<PlanningRuntime> runtime_;  // 最后构造，先停止后销毁日志。
 };

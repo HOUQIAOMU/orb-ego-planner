@@ -19,11 +19,7 @@ bool Fresh(const RuntimeState& state, Clock::time_point now, double age) {
   const double elapsed = std::chrono::duration<double>(now - state.received).count();
   return state.valid && elapsed >= 0 && elapsed <= age;
 }
-Roi CurveRoi(const occ::MapSnapshot& map, const Bspline& curve, const PlanningConfig& cfg) {
-  Vec3 low = curve.controlPoints().rowwise().minCoeff() - cfg.half_extent -
-             Vec3::Constant(2 * map.resolution());
-  Vec3 high = curve.controlPoints().rowwise().maxCoeff() + cfg.half_extent +
-              Vec3::Constant(2 * map.resolution());
+Roi BoundsRoi(const occ::MapSnapshot& map, const Vec3& low, const Vec3& high) {
   Roi roi;
   for (int axis = 0; axis < 3; ++axis) {
     // 先在浮点域限幅，避免异常几何导致浮点转int溢出。
@@ -35,6 +31,24 @@ Roi CurveRoi(const occ::MapSnapshot& map, const Bspline& curve, const PlanningCo
                    double(map.dimensions()[axis])));
   }
   return roi;
+}
+Roi CurveRoi(const occ::MapSnapshot& map, const Bspline& curve, const PlanningConfig& cfg) {
+  const Vec3 margin = cfg.half_extent + Vec3::Constant(2 * map.resolution());
+  return BoundsRoi(map, curve.controlPoints().rowwise().minCoeff() - margin,
+                  curve.controlPoints().rowwise().maxCoeff() + margin);
+}
+const char* OdometryIssue(const RuntimeState& state, const occ::Metadata& map,
+                          Clock::time_point now, double max_age_sec) {
+  if (!Fresh(state, now, max_age_sec) || state.source != map.source)
+    return "fresh matching camera state required";
+  const auto& odometry = state.odometry;
+  if (!odometry || !odometry->pose_valid || !odometry->velocity_valid ||
+      !odometry->position_w_m.allFinite() || !odometry->velocity_w_mps.allFinite())
+    return "waiting for valid odometry pose and velocity";
+  if (odometry->source != map.source || odometry->state_id != state.state_id)
+    return "odometry does not match the current frame and map";
+  const auto age = std::chrono::duration<double>(now - odometry->received).count();
+  return age < 0 || age > max_age_sec ? "odometry stale" : nullptr;
 }
 }  // namespace
 const char* toString(TrajectoryValidity v) {
@@ -62,7 +76,11 @@ struct PlanningRuntime::Impl {
   occ::Metadata current_map;
   bool have_map = false;
   std::optional<PlanningRequest> task;
+  std::optional<MissionStart> mission;
+  std::optional<occ::Metadata> mission_map;
+  Clock::time_point next_mission_check{};
   bool task_from_odometry = false;
+  double task_yaw_rad = 0;
   occ::Metadata task_map;
   std::uint64_t frozen_id = 0, generation = 0, next_request = 0, next_candidate = 0;
   std::shared_ptr<std::atomic<bool>> cancellation = std::make_shared<std::atomic<bool>>(false);
@@ -73,9 +91,14 @@ struct PlanningRuntime::Impl {
   occ::Metadata attempted_on;
   std::uint64_t attempted_generation = 0, saved_candidate = 0;
 
-  Impl(occ::MapReader r, PlanningConfig c, RuntimeOptions o, EventSink s)
-      : reader(std::move(r)), config(std::move(c)), options(o), sink(std::move(s)) {
+  Impl(occ::MapReader r, PlanningConfig c, RuntimeOptions o, EventSink s,
+       std::optional<MissionStart> start)
+      : reader(std::move(r)), config(std::move(c)), options(o), sink(std::move(s)),
+        mission(std::move(start)) {
     validateConfig(config);
+    if (mission && (!mission->goal_m.allFinite() || mission->frame_id.empty() ||
+                    (mission->yaw_rad && !std::isfinite(*mission->yaw_rad))))
+      throw std::invalid_argument("invalid mission start");
     if (!std::isfinite(o.max_state_age_sec) || o.max_state_age_sec <= 0 || o.budget_ms < 1 ||
         o.budget_ms > 10000 || o.retry_interval_ms < 1)
       throw std::invalid_argument("invalid runtime limits");
@@ -93,28 +116,21 @@ struct PlanningRuntime::Impl {
     fsm.onEvent({EventType::TaskCleared, current_map});
     output.state = fsm.state();
   }
-  bool SubmitLocked(PlanningRequest request, const occ::Metadata& map, bool from_odometry = false) {
+  bool SubmitLocked(PlanningRequest request, const occ::Metadata& map, bool from_odometry = false,
+                    const RuntimeState* sampled_state = nullptr) {
     if (finish) return false;
-    if (!Fresh(state, Clock::now(), options.max_state_age_sec) || state.source != map.source) {
+    const auto now = Clock::now();
+    const auto& start = sampled_state ? *sampled_state : state;
+    if (!Fresh(state, now, options.max_state_age_sec) || state.source != map.source) {
       output.reason = "trigger rejected: fresh matching camera state required";
       return false;
     }
     if (from_odometry) {
-      const auto& odometry = state.odometry;
-      if (!odometry || !odometry->pose_valid || !odometry->velocity_valid) {
-        output.reason = "trigger rejected: waiting for valid odometry pose and velocity";
+      if (const auto issue = OdometryIssue(start, map, now, options.max_state_age_sec)) {
+        output.reason = std::string("trigger rejected: ") + issue;
         return false;
       }
-      if (odometry->source != map.source || odometry->state_id != state.state_id) {
-        output.reason = "trigger rejected: odometry does not match the current frame and map";
-        return false;
-      }
-      const auto age = std::chrono::duration<double>(Clock::now() - odometry->received).count();
-      if (age < 0 || age > options.max_state_age_sec) {
-        output.reason = "trigger rejected: odometry stale";
-        return false;
-      }
-      request.start = {odometry->position_w_m, odometry->velocity_w_mps, Vec3::Zero()};
+      request.start = {start.odometry->position_w_m, start.odometry->velocity_w_mps, Vec3::Zero()};
     } else if (!request.start.velocity.isZero() || !request.start.acceleration.isZero() ||
                !request.goal.velocity.isZero() || !request.goal.acceleration.isZero()) {
       output.reason = "static runtime requires zero endpoint velocity/acceleration";
@@ -126,6 +142,14 @@ struct PlanningRuntime::Impl {
       output.reason = e.what();
       return false;
     }
+    const Vec3 heading = from_odometry ? start.odometry->orientation_w_body * Vec3::UnitX()
+                                       : Vec3::UnitX().eval();
+    const auto specified_yaw = mission ? mission->yaw_rad : std::optional<double>{};
+    if (!specified_yaw && (!heading.allFinite() || std::hypot(heading.x(), heading.y()) < 1e-6)) {
+      output.reason = "trigger rejected: horizontal reference heading undefined";
+      return false;
+    }
+    task_yaw_rad = specified_yaw.value_or(std::atan2(heading.y(), heading.x()));
     cancellation->store(true);
     cancellation = std::make_shared<std::atomic<bool>>(false);
     ++generation;
@@ -139,7 +163,7 @@ struct PlanningRuntime::Impl {
     task = request;
     task_from_odometry = from_odometry;
     task_map = map;
-    frozen_id = state.state_id;
+    frozen_id = start.state_id;
     output.frozen_state_id = frozen_id;
     needs_replan = false;
     next_validation = {};
@@ -153,6 +177,73 @@ struct PlanningRuntime::Impl {
     output.reason = from_odometry ? "odometry task queued; start is frozen"
                                   : "static task queued; start is frozen";
     wake.notify_all();
+    return true;
+  }
+  bool TryStartMission(const std::shared_ptr<const occ::MapSnapshot>& snapshot) {
+    if (!snapshot) return false;
+    const auto& meta = snapshot->metadata();
+    RuntimeState sampled;
+    std::shared_ptr<std::atomic<bool>> token;
+    Clock::time_point began;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (finish || !mission || task) return false;
+      if (mission->frame_id != meta.frame_id || (mission_map && !SameEpoch(*mission_map, meta))) {
+        mission.reset();
+        output.reason = "mission cancelled: map frame/source/epoch changed or mismatched";
+        return false;
+      }
+      mission_map = meta;
+      began = Clock::now();
+      if (const auto issue = OdometryIssue(state, meta, began, options.max_state_age_sec)) {
+        output.reason = std::string("mission awaiting state: ") + issue;
+        return false;
+      }
+      if (began < next_mission_check) return false;
+      next_mission_check = began + std::chrono::milliseconds(100);
+      sampled = state;
+      // Losing tracking cancels in-flight probes, including before the first task is submitted.
+      if (cancellation->load()) cancellation = std::make_shared<std::atomic<bool>>(false);
+      token = cancellation;
+    }
+
+    MissionStartCheck check;
+    check.map = meta;
+    check.state_id = sampled.state_id;
+    check.position_m = sampled.odometry->position_w_m;
+    check.voxel_state = snapshot->query(check.position_m).state;
+    check.state_age_ms =
+        std::chrono::duration<double, std::milli>(began - sampled.odometry->received).count();
+    check.map_age_ms = std::chrono::duration<double, std::milli>(began - meta.received).count();
+    std::string reason;
+    try {
+      const WorkBudget budget{began + std::chrono::milliseconds(options.budget_ms), token.get()};
+      if (check.voxel_state == occ::VoxelState::Outside) {
+        check.point_free = false;
+      } else {
+        const Vec3 margin = config.half_extent + Vec3::Constant(2 * snapshot->resolution());
+        const auto roi = BoundsRoi(*snapshot, check.position_m - margin, check.position_m + margin);
+        const PlanningMapView view(snapshot, roi, config.half_extent, budget, config.max_roi_voxels);
+        check.point_free = view.pointFree(check.position_m);
+      }
+    } catch (const std::exception& error) {
+      reason = std::string("mission start check incomplete: ") + error.what();
+    }
+
+    std::lock_guard<std::mutex> lock(mutex);
+    if (finish || !mission || task || token != cancellation || token->load() ||
+        !reader.isUsable(snapshot) || OdometryIssue(state, meta, Clock::now(), options.max_state_age_sec))
+      return false;
+    output.mission_start_check = check;
+    if (!check.point_free.value_or(false)) {
+      output.reason = reason.empty() ? "mission awaiting free start: StartBlocked" : reason;
+      return false;
+    }
+    PlanningRequest request;
+    request.goal.position = mission->goal_m;
+    if (!SubmitLocked(request, meta, true, &sampled)) return false;
+    mission.reset();
+    output.reason = "mission submitted from odometry";
     return true;
   }
   RuntimeView View() const {
@@ -204,11 +295,14 @@ struct PlanningRuntime::Impl {
   }
   void Step() {
     auto snapshot = reader.acquire();
+    // Pass the exact snapshot we checked into the first planning attempt below.
+    if (TryStartMission(snapshot)) Emit("MissionSubmitted");
     std::optional<PlanningRequest> request;
     std::shared_ptr<const RuntimeCandidate> candidate;
     std::shared_ptr<std::atomic<bool>> token;
     std::uint64_t g = 0, state_id = 0;
     bool solve = false, from_odometry = false;
+    double yaw_rad = 0;
     {
       std::lock_guard<std::mutex> lock(mutex);
       if (!snapshot) {
@@ -239,6 +333,7 @@ struct PlanningRuntime::Impl {
       g = generation;
       state_id = frozen_id;
       from_odometry = task_from_odometry;
+      yaw_rad = task_yaw_rad;
       if (candidate && candidate->plan.trajectory) {
         if (SameVersion(candidate->validated_on, meta)) return;
         if (Clock::now() < next_validation) return;  // 失败复核也合并/限流，不能每20ms重试。
@@ -290,6 +385,7 @@ struct PlanningRuntime::Impl {
           value->frozen_state_id = state_id;
           value->request = *request;
           value->odometry_start = from_odometry;
+          value->reference_yaw_rad = yaw_rad;
           value->plan = std::move(result);
           // 分配/复制后仍须检查；候选不能越过整轮截止时间提交。
           if (budget.status() != WorkStatus::Ready) {
@@ -416,8 +512,9 @@ struct PlanningRuntime::Impl {
   }
 };
 PlanningRuntime::PlanningRuntime(occ::MapReader r, PlanningConfig c, RuntimeOptions o,
-                                 EventSink sink)
-    : impl_(std::make_unique<Impl>(std::move(r), std::move(c), o, std::move(sink))) {}
+                                 EventSink sink, std::optional<MissionStart> mission)
+    : impl_(std::make_unique<Impl>(std::move(r), std::move(c), o, std::move(sink),
+                                   std::move(mission))) {}
 PlanningRuntime::~PlanningRuntime() { stop(); }
 void PlanningRuntime::updateState(const RuntimeState& value) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -468,6 +565,7 @@ bool PlanningRuntime::triggerProbe(double start, double end) {
 void PlanningRuntime::clear() {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   if (impl_->finish) return;
+  impl_->mission.reset();
   impl_->Revoke("task cleared by user");
   impl_->wake.notify_all();
 }

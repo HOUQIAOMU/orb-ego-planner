@@ -46,6 +46,25 @@ bash scripts/run_ego_occupancy.sh \
 ```
 
 按 `P` 从最新同源有效的机体位置和线速度生成轨迹预览。局部目标仍取相机光轴前方 `--probe-goal-m` 处。
+
+### 世界坐标任务
+
+把 `config/replanning-example.yaml` 的 `goal_m` 改为当前 `slam_local` 地图里的目标坐标，单位为米。从仓库根目录运行：
+
+```bash
+bash scripts/run_ego_occupancy.sh \
+  --planning-config ego-occupancy-20261112/config/planning.yaml \
+  --mission-config ego-occupancy-20261112/config/replanning-example.yaml
+```
+
+加 `--no-viewer` 可用同一配置在无窗口模式下运行。应用等 ORB 里程计和地图就绪、起点外廓通过检查后，只提交一次首段规划。有窗口时沿用现有曲线显示，`planning/events.jsonl` 记录 `MissionSubmitted` 及起点检查所用的地图和状态。任务文件中的视距、重规划阈值、航向和静止起步标志供后续动态调度使用。
+
+每个通过验收的候选目录增加 `sampled-trajectory.csv`，以 10 ms 间隔及精确末端导出时间、世界系 `p/v/a`、参考姿态四元数 `qx,qy,qz,qw` 和 jerk。`trajectory-output.json` 写明字段约定，`attitude-reference.json` 保存航向与重力参数，`bspline.json` 保留精确轨迹。候选采样的 `t_run_s` 使用名义零时间原点。
+
+参考姿态使用前左上机体系，结合固定航向和 `a + [0,0,9.81]` 构造。任务显式给出 `yaw_rad` 时采用该航向，否则冻结首次有效 ORB 机体姿态的水平航向。兼容静态探针采用零航向。三次样条 jerk 在每个 span 内为常值，内部节点取右侧，末端取左侧。
+
+`ActiveTrajectoryWriter` 为后续调度提供 `activate()`、`write(t_run_s)` 和 `stop(t_stop_s, reason)`，按应用单调时钟原点输出 `active_trajectory.csv`，并在 `trajectory-events.jsonl` 记录激活、切换和停止。停止事件之后拒绝采样，文件中最后一条样本时间严格早于停止时刻。该接口会在滚动重规划调度任务中连接到虚拟执行端。
+
 单独传 `--odometry-config` 可在建图或无界面回放中更新里程计并输出 `odometry.csv`。
 手持配置使用相机光学原点。机体配置需填写经标定的 `T_C_B` 和实测运动包络对应的 `max_plausible_speed_mps`。
 若希望四元数按前、左、上的机体轴表达，水平前视相机可使用 `config/odometry-front-camera.yaml`。

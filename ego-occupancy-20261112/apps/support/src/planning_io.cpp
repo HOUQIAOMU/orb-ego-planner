@@ -84,6 +84,32 @@ void Row(std::ostream& out, double t, const Vec3& p, const Vec3& v, const Vec3& 
     for (int axis = 0; axis < 3; ++axis) out << ',' << (*vector)[axis];
   out << '\n';
 }
+constexpr auto sample_header =
+    "task_id,trajectory_id,t_run_s,t_rel_s,px_m,py_m,pz_m,vx_mps,vy_mps,vz_mps,"
+    "ax_mps2,ay_mps2,az_mps2,qx,qy,qz,qw,jx_mps3,jy_mps3,jz_mps3\n";
+void SampleRow(std::ostream& out, const TrajectorySample& sample) {
+  out << sample.task_id << ',' << sample.trajectory_id << ',' << sample.t_run_s << ',' << sample.t_rel_s;
+  for (const auto* vector : {&sample.position, &sample.velocity, &sample.acceleration})
+    for (int axis = 0; axis < 3; ++axis) out << ',' << (*vector)[axis];
+  for (int axis = 0; axis < 4; ++axis) out << ',' << sample.orientation.coeffs()[axis];
+  for (int axis = 0; axis < 3; ++axis) out << ',' << sample.jerk[axis];
+  out << '\n';
+}
+void OutputMetadata(const std::filesystem::path& directory, const std::string& frame_id,
+                    const std::string& mode) {
+  if (frame_id.empty()) throw std::invalid_argument("trajectory output frame is empty");
+  auto metadata = Output(directory / "trajectory-output.json");
+  metadata << "{\"schema_version\":1,\"mode\":";
+  String(metadata, mode);
+  metadata << ",\"frame_id\":";
+  String(metadata, frame_id);
+  metadata << ",\"time_unit\":\"seconds\",\"clock\":\"application steady-clock origin\","
+              "\"t_rel_s\":\"seconds since segment start\",\"sample_period_s\":0.01,"
+              "\"quaternion\":\"xyzw; body FLU to world\","
+              "\"attitude_model\":\"fixed heading and acceleration plus 9.81 along world +Z\","
+              "\"jerk_unit\":\"m/s^3\",\"jerk_knots\":\"right side internally; left side at endpoint\"}\n";
+  metadata.close();
+}
 void SaveSpline(const std::filesystem::path& path, const Bspline& spline) {
   auto out = Output(path);
   out << "{\"uniform_interval\":" << spline.knownUniformInterval()
@@ -109,6 +135,65 @@ double parseFiniteNumber(const std::string& text) {
   if (consumed != text.size() || !std::isfinite(value))
     throw std::invalid_argument("expected finite number: " + text);
   return value;
+}
+void saveSampledTrajectory(const std::filesystem::path& directory, const TimedTrajectory& trajectory,
+                           const std::string& frame_id) {
+  constexpr double period = .01;
+  const double count = std::ceil(trajectory.duration() / period);
+  if (!std::isfinite(count) || count > 100000)
+    throw std::invalid_argument("sampled trajectory exceeds export row budget");
+  auto csv = Output(directory / "sampled-trajectory.csv");
+  csv << sample_header;
+  for (int i = 0; i < static_cast<int>(count); ++i)
+    SampleRow(csv, trajectory.sample(i * period));
+  SampleRow(csv, trajectory.sample(trajectory.duration()));
+  csv.close();
+  OutputMetadata(directory, frame_id, "accepted candidate preview; t_run_s uses a nominal zero origin");
+  auto reference = Output(directory / "attitude-reference.json");
+  reference << "{\"yaw_rad\":" << trajectory.yawRadians() << ",\"gravity_mps2\":9.81}\n";
+  reference.close();
+}
+ActiveTrajectoryWriter::ActiveTrajectoryWriter(const std::filesystem::path& directory,
+                                               const std::string& frame_id)
+    : samples_(Output(directory / "active_trajectory.csv")),
+      events_(Output(directory / "trajectory-events.jsonl")) {
+  OutputMetadata(directory, frame_id, "activated trajectory samples");
+  samples_ << sample_header;
+}
+void ActiveTrajectoryWriter::activate(TimedTrajectory trajectory) {
+  if (stopped_ || (last_run_s_ && trajectory.startRunSeconds() <= *last_run_s_) ||
+      (active_ && (trajectory.taskId() != active_->taskId() ||
+                   trajectory.trajectoryId() <= active_->trajectoryId() ||
+                   trajectory.startRunSeconds() < active_->startRunSeconds())))
+    throw std::logic_error("invalid activation order or stopped trajectory stream");
+  trajectory.sample(0);  // Validate the initial reference attitude before publishing activation.
+  events_ << "{\"kind\":\"" << (active_ ? "TrajectorySwitched" : "TrajectoryActivated")
+          << "\",\"task_id\":" << trajectory.taskId() << ",\"trajectory_id\":"
+          << trajectory.trajectoryId() << ",\"t_run_s\":" << trajectory.startRunSeconds()
+          << ",\"yaw_rad\":" << trajectory.yawRadians() << "}\n";
+  events_.flush();
+  active_ = std::move(trajectory);
+}
+void ActiveTrajectoryWriter::write(double t_run_s) {
+  if (stopped_ || !active_ || !std::isfinite(t_run_s) ||
+      (last_run_s_ && t_run_s <= *last_run_s_))
+    throw std::logic_error("invalid sample time or inactive trajectory stream");
+  SampleRow(samples_, active_->sample(t_run_s - active_->startRunSeconds()));
+  samples_.flush();
+  last_run_s_ = t_run_s;
+}
+void ActiveTrajectoryWriter::stop(double t_stop_s, const std::string& reason) {
+  if (stopped_ || !active_ || !std::isfinite(t_stop_s) ||
+      t_stop_s < active_->startRunSeconds() || (last_run_s_ && t_stop_s <= *last_run_s_))
+    throw std::logic_error("invalid trajectory stop time");
+  events_ << "{\"kind\":\"StopRequested\",\"task_id\":" << active_->taskId()
+          << ",\"trajectory_id\":" << active_->trajectoryId() << ",\"t_stop\":" << t_stop_s
+          << ",\"reason\":";
+  String(events_, reason);
+  events_ << "}\n";
+  events_.flush();
+  samples_.flush();
+  stopped_ = true;
 }
 PlanningConfig loadPlanningConfig(const std::filesystem::path& path) {
   auto values = ReadFlatYaml(path);
@@ -153,6 +238,37 @@ PlanningConfig loadPlanningConfig(const std::filesystem::path& path) {
   validateConfig(c);
   return c;
 }
+MissionConfig loadMissionConfig(const std::filesystem::path& path) {
+  const auto values = ReadFlatYaml(path);
+  if (!values.count("frame_id") || !values.count("goal_m"))
+    throw std::invalid_argument("mission requires frame_id and goal_m");
+  MissionConfig mission;
+  for (const auto& [key, value] : values) {
+    if (key == "frame_id") {
+      if (value != "slam_local" && value != "\"slam_local\"" && value != "'slam_local'")
+        throw std::invalid_argument("mission frame_id must be slam_local");
+    } else if (key == "goal_m")
+      mission.goal_m = Vector(value);
+    else if (key == "planning_horizon_m")
+      mission.planning_horizon_m = parseFiniteNumber(value);
+    else if (key == "replan_distance_m")
+      mission.replan_distance_m = parseFiniteNumber(value);
+    else if (key == "no_replan_distance_m")
+      mission.no_replan_distance_m = parseFiniteNumber(value);
+    else if (key == "yaw_rad")
+      mission.yaw_rad = parseFiniteNumber(value);
+    else if (key == "start_from_rest" && (value == "true" || value == "false"))
+      mission.start_from_rest = value == "true";
+    else
+      throw std::invalid_argument("unknown mission key/value: " + key);
+  }
+  if (mission.planning_horizon_m <= 0 || mission.replan_distance_m <= 0 ||
+      mission.no_replan_distance_m <= 0 || mission.replan_distance_m >= mission.planning_horizon_m)
+    throw std::invalid_argument(
+        "mission distances must be positive and replan_distance_m must be below planning_horizon_m");
+  return mission;
+}
+
 PlanningRequest loadPlanningRequest(const std::filesystem::path& path) {
   auto values = ReadFlatYaml(path);
   if (!values.count("start_position") || !values.count("goal_position"))

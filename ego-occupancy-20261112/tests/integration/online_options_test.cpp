@@ -33,6 +33,22 @@ int main() {
     options = ego_occupancy::parseOptions(measured);
     if (!options.odometry_start || options.odometry_config != "odom.yaml")
       throw std::runtime_error("odometry options missing");
+    const std::vector<std::string> mission{"--dataset", "frames", "--vocabulary", "v", "--camera",
+                                          "c", "--map-config", "m", "--output", "o", "--no-viewer",
+                                          "--mission-config", "mission.yaml", "--planning-config",
+                                          "p", "--odometry-config", "odom.yaml"};
+    if (ego_occupancy::parseOptions(mission).viewer ||
+        ego_occupancy::usage().find("--mission-config") == std::string::npos)
+      throw std::runtime_error("headless mission option missing");
+    auto missing_odometry = mission;
+    missing_odometry.resize(missing_odometry.size() - 2);
+    rejected = false;
+    try {
+      ego_occupancy::parseOptions(missing_odometry);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    if (!rejected) throw std::runtime_error("mission accepted without ORB odometry config");
     std::cout << "PASS online options\n";
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

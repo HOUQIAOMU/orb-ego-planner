@@ -11,13 +11,14 @@ std::string usage() {
          "--output NEW_DIR (--dataset DATA_DIR | --live --lock-root DIR) [--check] "
          "[--no-viewer] [--max-frames N] [--max-seconds S] [--stride N] "
          "[--odometry-config YAML] [--planning-config YAML --plan-start static|odometry "
-         "--probe-start-m M --probe-goal-m M] [--mapping-hz HZ] [--warmup "
+         "--probe-start-m M --probe-goal-m M] [--mission-config YAML] [--mapping-hz HZ] [--warmup "
          "N] [--record-hz HZ (live; 0 disables recording)] [--camera-backend realsense|orbbec] [--orbbec-timing] [--serial SERIAL] [--display-color depth|axis|flat]";
 }
 
 Options parseOptions(const std::vector<std::string>& arguments) {
   Options options;
   bool backend_selected = false;
+  bool plan_start_selected = false;
 
   const auto realValue = [](const std::string& text) {
     std::size_t consumed = 0;
@@ -58,6 +59,9 @@ Options parseOptions(const std::vector<std::string>& arguments) {
       const auto& value = arguments[i];
       if (argument == "--planning-config") {
         options.planning_config = value;
+      } else if (argument == "--mission-config") {
+        if (value.empty()) throw std::invalid_argument("empty mission config path");
+        options.mission_config = value;
       } else if (argument == "--odometry-config") {
         if (value.empty()) throw std::invalid_argument("empty odometry config path");
         options.odometry_config = value;
@@ -65,6 +69,7 @@ Options parseOptions(const std::vector<std::string>& arguments) {
         if (value != "static" && value != "odometry")
           throw std::invalid_argument("--plan-start expects static or odometry");
         options.odometry_start = value == "odometry";
+        plan_start_selected = true;
       } else if (argument == "--probe-start-m") {
         options.probe_start_m = realValue(value);
       } else if (argument == "--probe-goal-m") {
@@ -129,6 +134,13 @@ Options parseOptions(const std::vector<std::string>& arguments) {
 
   if (options.orbbec_timing && (!options.live || options.camera_backend != CameraBackend::Orbbec)) {
     throw std::invalid_argument("--orbbec-timing requires live Orbbec capture");
+  }
+  if (!options.mission_config.empty()) {
+    if (options.odometry_config.empty() || options.planning_config.empty())
+      throw std::invalid_argument("--mission-config requires --odometry-config and --planning-config");
+    if (plan_start_selected && !options.odometry_start)
+      throw std::invalid_argument("--mission-config requires an odometry start");
+    options.odometry_start = true;
   }
   if (options.odometry_start && (options.odometry_config.empty() || options.planning_config.empty()))
     throw std::invalid_argument("--plan-start odometry requires --odometry-config and --planning-config");
