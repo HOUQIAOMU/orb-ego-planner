@@ -25,12 +25,16 @@ with tempfile.TemporaryDirectory(prefix="planning-probe-") as temporary:
     for axis,value in zip("xyz",START): assert abs(float(path[0][axis])-value)<1e-10
     for axis,value in zip("xyz",GOAL): assert abs(float(path[-1][axis])-value)<1e-10
     assert run(root/"fixtures/open.egovox",output,*args).returncode==2
-    for kind in ("closed","unknown"):
+    for kind in ("closed",):
         result=root/(kind+"-result")
         done=run(root/("fixtures/"+kind+".egovox"),result,*args)
         assert done.returncode==3,done.stdout+done.stderr
         assert json.loads((result/"report.json").read_text())["status"]=="NoPath"
         assert list(csv.DictReader((result/"path.csv").open()))==[]
+    unknown=root/"unknown-result"
+    done=run(root/"fixtures/unknown.egovox",unknown,*args)
+    assert done.returncode==0,done.stdout+done.stderr
+    assert json.loads((unknown/"report.json").read_text())["status"]=="Success"
     assert run(root/"fixtures/open.egovox",root/"invalid","nan",*args[1:]).returncode==2
     assert not (root/"invalid").exists()
     assert run(root/"fixtures/open.egovox",root/"suffix","0junk",*args[1:]).returncode==2

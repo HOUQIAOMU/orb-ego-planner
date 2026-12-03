@@ -33,6 +33,25 @@ bash scripts/run_ego_planner_validation.sh
 
 `build_ego_online_static.sh` 是完整构建加 CTest 的兼容入口。完整构建和在线预览共用 `build/release/bin/ego-rgbd-map`；普通建图不传规划参数时不启用在线规划。
 
+## 动态规划启动
+
+在板端运行 `bash /home/lckfb/orb-slam3/scripts/run_ego_replanning.sh`。
+此入口默认加载 `config/odometry-front-camera.yaml`、`config/planning.yaml` 和
+`config/replanning-example.yaml`，地图和里程计就绪后自动提交动态规划任务。
+目标点、局部视距和重规划距离在 `config/replanning-example.yaml` 中调整。
+
+```bash
+# 手持实验：8 Hz 建图、关闭图像录制、运行 60 秒；保留窗口和轨迹输出。
+bash /home/lckfb/orb-slam3/scripts/run_ego_replanning.sh \
+  --mapping-hz 8 --record-hz 0 --max-seconds 60
+
+# 只做预检，不打开相机。
+bash /home/lckfb/orb-slam3/scripts/run_ego_replanning.sh --check
+```
+
+额外传入 `--odometry-config`、`--planning-config` 或 `--mission-config` 可覆盖相应默认值。
+其他参数沿用 `run_ego_occupancy.sh`，包括 `--no-viewer`、`--output` 和回放入口 `--dataset`。
+
 ## 无 IMU 里程计与实测起点
 
 启动脚本默认加载 config/odometry-front-camera.yaml，普通建图和静态规划均更新并记录 odometry.csv。默认机体参考轴为前、左、上，可用 --odometry-config 指定其他安装外参。

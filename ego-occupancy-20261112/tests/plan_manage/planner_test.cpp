@@ -3,7 +3,11 @@
 #include "test_support.h"
 using namespace ego_planner;
 using namespace planning_test;
-WorkBudget Budget() { return {Clock::now() + std::chrono::seconds(10), nullptr}; }
+
+WorkBudget Budget() {
+  return {Clock::now() + std::chrono::seconds(10), nullptr};
+}
+
 int main() {
   try {
     PlanningConfig c;
@@ -19,6 +23,19 @@ int main() {
                    : ego_occupancy::VoxelState::Free;
       });
     };
+    const auto unknown = MakeMap({25, 21, 13}, .1, Vec3::Zero(),
+                                 [](Index) { return ego_occupancy::VoxelState::Unknown; });
+    const auto unknown_plan = PlannerCore{}.plan(unknown, r, c, Budget());
+    CHECK(unknown_plan.status == PlanStatus::Success && unknown_plan.trajectory);
+    const auto occupied_start = MakeMap({25, 21, 13}, .1, Vec3::Zero(), [](Index p) {
+      return p == Index(2, 8, 5) ? ego_occupancy::VoxelState::Occupied
+                                 : ego_occupancy::VoxelState::Unknown;
+    });
+    CHECK(PlannerCore{}.plan(occupied_start, r, c, Budget()).status == PlanStatus::StartBlocked);
+    const auto inflated_goal = MakeMap(
+        {25, 21, 13}, .1, Vec3::Zero(), [](Index) { return ego_occupancy::VoxelState::Unknown; },
+        false, [](Index p) { return p == Index(21, 8, 5); });
+    CHECK(PlannerCore{}.plan(inflated_goal, r, c, Budget()).status == PlanStatus::GoalBlocked);
     auto free = PlannerCore{}.plan(make(0), r, c, Budget());
     CHECK(free.status == PlanStatus::Success && free.trajectory.has_value());
     CHECK(free.validation.status == ValidationStatus::Valid && free.astar_calls == 0);
@@ -28,10 +45,12 @@ int main() {
               << " cost=" << wall.initial_cost << " -> " << wall.final_cost
               << " collision_span=" << wall.validation.collision_span
               << " visits=" << wall.validation.visits << '\n';
-    if (wall.status != PlanStatus::Success)
-      for (const auto& proxy : wall.constraints)
+    if (wall.status != PlanStatus::Success) {
+      for (const auto& proxy : wall.constraints) {
         std::cerr << "proxy " << proxy.control_index << " base " << proxy.base_point.transpose()
                   << " dir " << proxy.direction.transpose() << '\n';
+      }
+    }
     CHECK(wall.status == PlanStatus::Success && wall.trajectory.has_value());
     CHECK(wall.astar_calls > 0 && wall.validation.status == ValidationStatus::Valid);
     auto closed = PlannerCore{}.plan(make(2), r, c, Budget());

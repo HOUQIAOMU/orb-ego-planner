@@ -8,6 +8,7 @@
 #include "test_support.h"
 using namespace ego_planner;
 using namespace planning_test;
+
 int main() {
   try {
     ego_pose_bridge::Initialize(8765);
@@ -30,8 +31,11 @@ int main() {
       o.frame_index = i;
       o.timestamp_sec = i;
       o.received = Clock::now();
-      for (int x = -4; x <= 4; ++x)
-        for (int y = -4; y <= 4; ++y) o.rays.push_back({Vec3(x * .1, y * .1, 1.3), false});
+      for (int x = -4; x <= 4; ++x) {
+        for (int y = -4; y <= 4; ++y) {
+          o.rays.push_back({Vec3(x * .1, y * .1, 1.3), false});
+        }
+      }
       CHECK(map.integrate(o).published);
     }
     PlanningConfig cfg;
@@ -43,8 +47,9 @@ int main() {
     session.update(record, 7, Clock::now(), true);
     CHECK(session.trigger());
     auto deadline = Clock::now() + std::chrono::seconds(3);
-    while (!session.layer().ready && Clock::now() < deadline)
+    while (!session.layer().ready && Clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     CHECK(session.layer().ready);
     CHECK(session.layer().trajectory.size() > 2);
     session.stop();
@@ -54,7 +59,9 @@ int main() {
         std::ifstream f(e.path());
         std::string s;
         int lines = 0;
-        while (std::getline(f, s)) ++lines;
+        while (std::getline(f, s)) {
+          ++lines;
+        }
         csv = lines > 2;
       }
       if (e.path().filename() == "planning-report.json") {
@@ -74,8 +81,9 @@ int main() {
     broken.update(record, 9, Clock::now(), true);
     CHECK(broken.trigger());
     const auto failed_deadline = Clock::now() + std::chrono::seconds(3);
-    while (broken.error().empty() && Clock::now() < failed_deadline)
+    while (broken.error().empty() && Clock::now() < failed_deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     CHECK(broken.error().find("refusing planning artifact overwrite") != std::string::npos);
     CHECK(!broken.layer().ready);
     CHECK(!broken.trigger());
@@ -117,9 +125,10 @@ int main() {
         "frame_id: slam_local\ngoal_m: [0.02, 0, 0.9]\nplanning_horizon_m: 1.5\n"
         "replan_distance_m: 0.5\nno_replan_distance_m: 0.75\nyaw_rad: 0.2\n"
         "start_from_rest: true\n";
-    for (const auto& invalid : {std::string("frame_id: camera\ngoal_m: [0,0,1]\n"),
-                                std::string("frame_id: slam_local\ngoal_m: [0,nan,1]\n"),
-                                std::string("frame_id: slam_local\ngoal_m: [0,0,1]\nreplan_distance_m: 0\n")}) {
+    for (const auto& invalid :
+         {std::string("frame_id: camera\ngoal_m: [0,0,1]\n"),
+          std::string("frame_id: slam_local\ngoal_m: [0,nan,1]\n"),
+          std::string("frame_id: slam_local\ngoal_m: [0,0,1]\nreplan_distance_m: 0\n")}) {
       std::ofstream(mission_file) << invalid;
       bool rejected = false;
       try {
@@ -139,11 +148,13 @@ int main() {
                                          mission_cfg);
     const auto waitFor = [&](const auto& predicate) {
       const auto end = Clock::now() + std::chrono::seconds(2);
-      while (!predicate() && Clock::now() < end)
+      while (!predicate() && Clock::now() < end) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
       CHECK(predicate());
     };
-    waitFor([&] { return automatic.layer().reason.find("map invalid/stale") != std::string::npos; });
+    waitFor(
+        [&] { return automatic.layer().reason.find("map invalid/stale") != std::string::npos; });
     auto mission_pose = moving.pose;
     mission_pose.T_world_camera[14] = .35f;
     automatic.update(mission_pose, 32, Clock::now(), false);
@@ -156,27 +167,35 @@ int main() {
       o.frame_index = frame_id;
       o.timestamp_sec = frame_id;
       o.received = Clock::now();
-      for (int x = -4; x <= 4; ++x)
-        for (int y = -4; y <= 4; ++y)
-          o.rays.push_back({Vec3(cover_start ? x * .1 : 1.3, y * .1,
-                                 cover_start ? 1.3 : 0.), false});
+      for (int x = -4; x <= 4; ++x) {
+        for (int y = -4; y <= 4; ++y) {
+          o.rays.push_back(
+              {Vec3(cover_start ? x * .1 : 1.3, y * .1, cover_start ? 1.3 : 0.), false});
+        }
+      }
       CHECK(mission_map.integrate(o).published);
     };
     publish(1, false);
     mission_odom.received = Clock::now();
     automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
-    waitFor([&] { return automatic.layer().reason.find("odometry pose and velocity") != std::string::npos; });
+    waitFor([&] {
+      return automatic.layer().reason.find("odometry pose and velocity") != std::string::npos;
+    });
     mission_odom.velocity_valid = true;
     mission_odom.received = Clock::now();
     automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
-    waitFor([&] { return automatic.layer().reason.find("StartBlocked") != std::string::npos; });
-    CHECK(!automatic.layer().has_task);
-    for (int frame_id = 2; frame_id <= 4; ++frame_id) publish(frame_id, true);
-    mission_odom.received = Clock::now();
-    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    // 起点/通道未经观测而为 Unknown；膨胀层为空时应直接启动，无须强刷 Free。
+    CHECK(mission_map.reader().acquire()->query(mission_odom.position_w_m).state ==
+          ego_occupancy::VoxelState::Unknown);
     waitFor([&] { return automatic.layer().has_task; });
     CHECK(automatic.layer().goal.isApprox(mission_cfg.goal_m));
-    waitFor([&] { return automatic.layer().ready; });
+    waitFor([&] {
+      mission_odom.received = Clock::now();
+      automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+      return automatic.layer().ready;
+    });
+    CHECK(automatic.layer().status.find("EXEC_TRAJ") != std::string::npos);
+    CHECK(std::filesystem::exists(std::filesystem::path(mission_root) / "active_trajectory.csv"));
     CHECK(!automatic.trigger());
     automatic.clear();
     automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
@@ -186,9 +205,11 @@ int main() {
     const auto submitted = mission_log.find("\"kind\":\"MissionSubmitted\"");
     CHECK(submitted != std::string::npos);
     CHECK(mission_log.find("\"kind\":\"MissionSubmitted\"", submitted + 1) == std::string::npos);
-    CHECK(mission_log.find("\"point_free\":false") != std::string::npos);
+    CHECK(mission_log.find("\"voxel_state\":\"Unknown\"") != std::string::npos);
     CHECK(mission_log.find("\"point_free\":true") != std::string::npos);
     CHECK(mission_log.find("\"kind\":\"Accepted\"") != std::string::npos);
+    CHECK(mission_log.find("\"kind\":\"TrajectoryActivated\"") != std::string::npos);
+    CHECK(mission_log.find("\"kind\":\"StopRequested\"") != std::string::npos);
     std::ifstream attitude(std::filesystem::path(mission_root) /
                            "request-1-candidate-1/attitude-reference.json");
     const std::string attitude_log((std::istreambuf_iterator<char>(attitude)), {});
@@ -207,12 +228,13 @@ int main() {
     odometry_config.T_C_B.linear() = world.block<3, 3>(0, 0).cast<double>().transpose();
     for (const auto& axis : {Eigen::Vector3d::UnitY().eval(), Eigen::Vector3d::UnitZ().eval()}) {
       app::OdometryFrameAdapter rotated(odometry_config, 0, 0);
-      const Eigen::Matrix3d expected = Eigen::AngleAxisd(.5235987755982988, axis).toRotationMatrix();
+      const Eigen::Matrix3d expected =
+          Eigen::AngleAxisd(.5235987755982988, axis).toRotationMatrix();
       const Eigen::Matrix4f camera_pose = [&] {
         Eigen::Matrix4f result = Eigen::Matrix4f::Identity();
         result.block<3, 3>(0, 0) =
-            (odometry_config.T_C_B.linear() * expected *
-             odometry_config.T_C_B.linear().transpose()).cast<float>();
+            (odometry_config.T_C_B.linear() * expected * odometry_config.T_C_B.linear().transpose())
+                .cast<float>();
         return result;
       }();
       ego_pose_bridge::BeginFrame(2.0);

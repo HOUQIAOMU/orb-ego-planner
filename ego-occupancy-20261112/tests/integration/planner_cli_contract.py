@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='planner-cli-') as temp:
     rows=list(csv.DictReader((out/'trajectory.csv').open()))
     assert rows and {'t','x','y','z','vx','vy','vz','ax','ay','az'}<=rows[0].keys()
     assert run(root/'maps/open.egovox',task,config,out,5000).returncode==2
-    for kind in ('closed','unknown'):
+    for kind in ('closed',):
         out=root/kind
         done=run(root/f'maps/{kind}.egovox',task,config,out,5000)
         assert done.returncode==3,done.stdout+done.stderr
@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory(prefix='planner-cli-') as temp:
         assert json.loads((out/'validation.json').read_text())['status']=='NotRun'
         assert not (out/'bspline.json').exists()
         assert list(csv.DictReader((out/'trajectory.csv').open()))==[]
+    unknown=root/'unknown'
+    done=run(root/'maps/unknown.egovox',task,config,unknown,5000)
+    assert done.returncode==0,done.stdout+done.stderr
+    assert json.loads((unknown/'planning-report.json').read_text())['status']=='Success'
     config.write_text('max_velocity: nan\n')
     assert run(root/'maps/open.egovox',task,config,root/'bad',5000).returncode==2
     assert not (root/'bad').exists()

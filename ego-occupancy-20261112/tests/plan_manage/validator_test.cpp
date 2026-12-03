@@ -6,7 +6,11 @@
 #include "test_support.h"
 using namespace ego_planner;
 using namespace planning_test;
-WorkBudget Budget() { return {Clock::now() + std::chrono::seconds(10), nullptr}; }
+
+WorkBudget Budget() {
+  return {Clock::now() + std::chrono::seconds(10), nullptr};
+}
+
 int main() {
   try {
     PlanningConfig c;
@@ -37,7 +41,14 @@ int main() {
         TrajectoryValidator{}.validate(unknown, seed.spline, r, c, Budget());
     std::cerr << "unknown: " << toString(unknown_report.status)
               << " visits=" << unknown_report.visits << '\n';
-    CHECK(unknown_report.status == ValidationStatus::Collision);
+    CHECK(unknown_report.status == ValidationStatus::Valid);
+    auto inflated_unknown = MakeMap(
+        roi.maximum_exclusive, .1, Vec3::Zero(),
+        [](Index) { return ego_occupancy::VoxelState::Unknown; }, false,
+        [](Index p) { return p.x() == 12; });
+    PlanningMapView inflated_view(inflated_unknown, roi, Vec3::Zero(), Budget());
+    CHECK(TrajectoryValidator{}.validate(inflated_view, seed.spline, r, c, Budget()).status ==
+          ValidationStatus::Collision);
     auto low = c;
     low.max_validation_visits = 1;
     CHECK(TrajectoryValidator{}.validate(free, seed.spline, r, low, Budget()).status ==
@@ -94,7 +105,9 @@ int main() {
     r.gate->normal = Vec3::UnitX();
     Eigen::MatrixXd wave = Eigen::MatrixXd::Zero(3, 12);
     const double xs[12] = {.25, .25, .25, 1.25, 1.25, 1.25, .6, .6, .6, 2.15, 2.15, 2.15};
-    for (int i = 0; i < 12; ++i) wave.col(i) = Vec3(xs[i], .85, .55);
+    for (int i = 0; i < 12; ++i) {
+      wave.col(i) = Vec3(xs[i], .85, .55);
+    }
     const Bspline tangent(wave, 3, 2.0);
     CHECK(TrajectoryValidator{}.validate(free, tangent, r, c, Budget()).status ==
           ValidationStatus::GateNotSatisfied);
@@ -106,10 +119,14 @@ int main() {
           ValidationStatus::GateNotSatisfied);
     // 独立审查复现：近似均匀节点不能用另一条严格均匀曲线作安全证明。
     Eigen::MatrixXd perturbed_points(3, 8);
-    for (int i = 0; i < 8; ++i) perturbed_points.col(i) = Vec3(.25 + .2 * i, .55, .55);
+    for (int i = 0; i < 8; ++i) {
+      perturbed_points.col(i) = Vec3(.25 + .2 * i, .55, .55);
+    }
     perturbed_points(1, 4) = 1.55;
     Eigen::VectorXd perturbed_knots(12);
-    for (int i = 0; i < 12; ++i) perturbed_knots[i] = i - 3;
+    for (int i = 0; i < 12; ++i) {
+      perturbed_knots[i] = i - 3;
+    }
     perturbed_knots[5] += 8e-10;
     perturbed_knots[7] -= 8e-10;
     const Bspline perturbed(perturbed_points, 3, perturbed_knots);

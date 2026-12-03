@@ -1,5 +1,6 @@
 # 手持离线实验参数，单位m/s/rad；不代表真实无人机尺寸或动力学。
 # 只支持平面key:value和[x,y,z]，未知/重复键会拒绝。
+# 几何半尺寸用于 ROI/人工开口。避障间距由 map-config 的 inflation_m 唯一提供，须覆盖本尺寸。
 half_extent: [0.05, 0.05, 0.05]
 nominal_speed: 0.5
 max_velocity: 1.0

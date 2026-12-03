@@ -303,6 +303,11 @@ int Run(int argc, char** argv) {
 #ifdef EGO_HAS_PLANNER
     if (!options.planning_config.empty()) {
       planning_config = ego_planner::app::loadPlanningConfig(options.planning_config);
+      // 碰撞余量由地图层唯一提供，规划视图不再重复按机体尺寸膨胀。
+      if ((config.inflation.array() < planning_config->half_extent.array()).any()) {
+        throw std::invalid_argument(
+            "map inflation_m must cover planning half_extent on every axis");
+      }
     }
     if (!options.mission_config.empty()) {
       mission = ego_planner::app::loadMissionConfig(options.mission_config);

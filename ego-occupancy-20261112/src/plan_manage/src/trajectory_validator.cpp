@@ -34,7 +34,9 @@ const char* toString(ValidationStatus s) {
 namespace {
 // 从样条真实节点计算 span 的相对起止时间，验证对象保持为同一条曲线。
 std::pair<double, double> SpanTimes(const Bspline& spline, int span) {
-  uniformInterval(spline);
+  if (spline.degree() != 3) {
+    throw std::invalid_argument("collision check requires cubic spline");
+  }
   if (span < 0 || span >= spline.controlPoints().cols() - 3) {
     throw std::invalid_argument("invalid Bezier span index");
   }
@@ -114,6 +116,34 @@ struct CurveChecker {
       }
     }
     return true;
+  }
+
+  // 后缀按时间从左到右证明；遇到首个失败立即返回，不能跨过未证明区间。
+  bool suffix(const BezierSpan& p, int span, double begin, double end, int depth) {
+    report.collision_span = span;
+    report.collision_begin = begin;
+    report.collision_end = end;
+    if (!work()) {
+      return false;
+    }
+    if (boxFree(p)) {
+      report.verified_until_s = end;
+      return true;
+    }
+    if (report.status != ValidationStatus::Valid) {
+      return false;
+    }
+    const Vec3 a = (p[0] + p[1]) / 2, b = (p[1] + p[2]) / 2, c = (p[2] + p[3]) / 2;
+    const Vec3 d = (a + b) / 2, e = (b + c) / 2, m = (d + e) / 2;
+    if (depth >= config.max_subdivision_depth) {
+      report.status = (!view.pointFree(p[0]) || !view.pointFree(m) || !view.pointFree(p[3]))
+                          ? ValidationStatus::Collision
+                          : ValidationStatus::Unverified;
+      return false;
+    }
+    const double middle = (begin + end) / 2;
+    return suffix({p[0], a, d, m}, span, begin, middle, depth + 1) &&
+           suffix({m, e, c, p[3]}, span, middle, end, depth + 1);
   }
 
   // 先寻找碰撞见证，再用包围盒证明或 de Casteljau 二分递归检查曲线。
@@ -253,6 +283,63 @@ bool CheckGate(const Bspline& spline, const Gate& gate, const PlanningConfig& co
   return std::abs(local.dot(gate.u)) < width - tol && std::abs(local.dot(gate.v)) < height - tol;
 }
 }  // namespace
+
+// 精确裁去当前 span 的已执行部分，不使用完整 span 的旧包围盒。
+ValidationReport TrajectoryValidator::validateCollisionSuffix(const PlanningMapView& view,
+                                                              const Bspline& spline, double begin,
+                                                              const PlanningConfig& config,
+                                                              WorkBudget budget) const {
+  ValidationReport report;
+  try {
+    validateConfig(config);
+    if (spline.degree() != 3) {
+      throw std::invalid_argument("suffix requires cubic spline");
+    }
+    if (!std::isfinite(begin) || begin < 0 || begin > spline.duration() ||
+        (view.halfExtent().array() != config.half_extent.array()).any()) {
+      throw std::invalid_argument("invalid suffix time or view geometry");
+    }
+    report.verified_until_s = begin;
+    report.status = ValidationStatus::Valid;
+    CurveChecker checker{view, config, budget, report};
+    if (begin == spline.duration()) {
+      const Vec3 point = spline.evaluate(begin);
+      if (!checker.suffix({point, point, point, point},
+                          static_cast<int>(spline.controlPoints().cols()) - 4, begin, begin, 0)) {
+        report.reason = "suffix endpoint rejected";
+        return report;
+      }
+    } else {
+      for (int i = 0; i < spline.controlPoints().cols() - 3; ++i) {
+        const auto times = SpanTimes(spline, i);
+        if (times.second <= begin) {
+          continue;
+        }
+        auto points = bezierSpan(spline, i);
+        const double start = std::max(begin, times.first);
+        if (start > times.first) {
+          const double u = (start - times.first) / (times.second - times.first);
+          const Vec3 a = (1 - u) * points[0] + u * points[1];
+          const Vec3 b = (1 - u) * points[1] + u * points[2];
+          const Vec3 c = (1 - u) * points[2] + u * points[3];
+          const Vec3 d = (1 - u) * a + u * b, e = (1 - u) * b + u * c;
+          points = {(1 - u) * d + u * e, e, c, points[3]};
+        }
+        if (!checker.suffix(points, i, start, times.second, 0)) {
+          report.reason = "suffix first collision or unproved interval";
+          return report;
+        }
+      }
+    }
+    report.collision_span = -1;
+    report.collision_begin = report.collision_end = 0;
+    report.reason = "collision suffix verified";
+  } catch (const std::exception& e) {
+    report.status = ValidationStatus::InvalidInput;
+    report.reason = e.what();
+  }
+  return report;
+}
 
 // 依次验收端点 p/v/a、三维动力学上界、完整曲线碰撞及可选门约束。
 ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, const Bspline& spline,

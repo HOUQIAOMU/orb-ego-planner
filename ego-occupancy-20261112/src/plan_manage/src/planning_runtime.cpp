@@ -211,7 +211,7 @@ struct PlanningRuntime::Impl {
     return true;
   }
 
-  // 在锁外检查机体起点外廓，提交前重新检查状态，并让首轮求解复用同一快照。
+  // 在锁外查询起点的障碍膨胀层，提交前重新检查状态，并让首轮求解复用同一快照。
   bool TryStartMission(const std::shared_ptr<const occ::MapSnapshot>& snapshot) {
     if (!snapshot) {
       return false;
@@ -280,7 +280,10 @@ struct PlanningRuntime::Impl {
     }
     output.mission_start_check = check;
     if (!check.point_free.value_or(false)) {
-      output.reason = reason.empty() ? "mission awaiting free start: StartBlocked" : reason;
+      output.reason =
+          reason.empty()
+              ? "mission start blocked by occupied/inflated cells or view boundary: StartBlocked"
+              : reason;
       return false;
     }
     PlanningRequest request;

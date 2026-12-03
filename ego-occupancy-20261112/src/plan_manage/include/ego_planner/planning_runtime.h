@@ -3,6 +3,7 @@
 #include <ego_odometry/state.h>
 #include <ego_planner/planner_core.h>
 #include <ego_planner/planning_fsm.h>
+#include <ego_planner/timed_trajectory.h>
 
 #include <Eigen/Geometry>
 #include <functional>
@@ -56,11 +57,46 @@ struct RuntimeCandidate {
   ValidationReport latest_validation;
   bool odometry_start = false;
   double reference_yaw_rad = 0;
+  std::uint64_t parent_trajectory_id = 0;
+  double switch_at_s = 0;
+  bool local_target_final = false;
+  bool reduced_terminal_velocity = false;
+  double local_target_reference_time_s = 0;
+};
+
+// 动态执行段与待切换段共用不可变值；快线程只交换共享指针。
+struct RuntimeTrajectory {
+  std::shared_ptr<const RuntimeCandidate> candidate;
+  TimedTrajectory trajectory;
+  std::uint64_t parent_trajectory_id = 0;
+  bool final_target = false;
+  double progress_time_s = 0;
+};
+
+// 仅对指定轨迹、指定地图版本有效，时间为任务单调时钟。
+struct RuntimeSafetyCertificate {
+  std::uint64_t trajectory_id = 0;
+  ego_occupancy::Metadata map;
+  double checked_from_run_s = 0;
+  double verified_until_run_s = 0;
+  ValidationReport report;
 };
 
 // 给显示和日志使用的值视图，读取时会重新评估地图与状态时效。
 struct RuntimeView {
-  PlanningState state = PlanningState::WaitMap;
+  PlanningState state = PlanningState::WaitMap;  // 旧预览/候选验收状态，与执行状态独立。
+  std::int64_t clock_origin_steady_ns = 0;
+  std::string execution_state;  // 动态模式为原版 INIT/WAIT_TARGET/...；预览模式为空。
+  Vec3 final_goal = Vec3::Zero();
+  Vec3 measured_start_velocity = Vec3::Zero();
+  bool initial_velocity_clamped = false;
+  std::optional<RuntimeSafetyCertificate> safety_certificate;
+  bool safety_replan = false;
+  double solve_switch_at_s = 0;
+  int solve_budget_ms = 0;
+  BoundaryState solve_start;
+  std::shared_ptr<const RuntimeTrajectory> active_trajectory;
+  std::shared_ptr<const RuntimeTrajectory> pending_trajectory;
   TrajectoryValidity validity = TrajectoryValidity::Invalid;
   std::string reason = "waiting for map/state/task";
   std::uint64_t request_id = 0;
@@ -83,6 +119,9 @@ struct RuntimeEvent {
   std::string kind;
   RuntimeView view;
   Clock::time_point time;
+  std::optional<TrajectorySample> sample{};
+  std::optional<TrajectorySample> previous_sample{};  // 切换时旧段的同一绝对时刻。
+  double t_run_s = 0;
 };
 
 /// 单worker、有界最新输入；算法与IO回调均不在状态锁内执行。

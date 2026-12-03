@@ -121,10 +121,12 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
       PlanningMapView view(snapshot, result.roi, config.half_extent, budget, config.max_roi_voxels);
       result.timings.view_ms += Elapsed(time);
       if (!view.pointFree(request.start.position)) {
-        return finish(PlanStatus::StartBlocked, "start is not free in configuration space");
+        return finish(PlanStatus::StartBlocked,
+                      "start intersects occupied/inflated cells or lies outside planning view");
       }
       if (!view.pointFree(request.goal.position)) {
-        return finish(PlanStatus::GoalBlocked, "goal is not free in configuration space");
+        return finish(PlanStatus::GoalBlocked,
+                      "goal intersects occupied/inflated cells or lies outside planning view");
       }
       // 保留已完整证明可行的初值，防止平滑优化丢弃人工门的合法路线。
       time = Clock::now();

@@ -119,16 +119,28 @@ class MapSnapshot {
   std::optional<Index> worldToIndex(const Vec3& point) const;
   Vec3 indexToWorld(const Index& index) const;
 
-  void forEach(
-      const Index& minimum,
-      const Index& maximum_exclusive,
-      const std::function<void(const Index&, const Vec3&, VoxelQuery)>& callback) const;
+  void forEach(const Index& minimum, const Index& maximum_exclusive,
+               const std::function<void(const Index&, const Vec3&, VoxelQuery)>& callback) const;
 
-  double resolution() const { return resolution_; }
-  const Vec3& origin() const { return origin_; }
-  const Index& dimensions() const { return dimensions_; }
-  std::size_t voxelCount() const { return states_.size(); }
-  const Metadata& metadata() const { return metadata_; }
+  double resolution() const {
+    return resolution_;
+  }
+
+  const Vec3& origin() const {
+    return origin_;
+  }
+
+  const Index& dimensions() const {
+    return dimensions_;
+  }
+
+  std::size_t voxelCount() const {
+    return states_.size();
+  }
+
+  const Metadata& metadata() const {
+    return metadata_;
+  }
 
  private:
   friend class OccupancyMapper;
@@ -153,7 +165,8 @@ class MapReader {
  private:
   friend class OccupancyMapper;
 
-  explicit MapReader(std::shared_ptr<MapControl> control) : control_(std::move(control)) {}
+  explicit MapReader(std::shared_ptr<MapControl> control) : control_(std::move(control)) {
+  }
 
   std::shared_ptr<MapControl> control_;
 };
@@ -179,12 +192,13 @@ class OccupancyMapper {
   std::unique_ptr<Impl> impl_;
 };
 
-/// Minimal adapter matching the EGO-Planner grid-map collision query.
+/// EGO 兼容膨胀层查询；默认允许未膨胀 Unknown，可显式选择保守策略。
 class EgoGridMapAdapter {
  public:
   explicit EgoGridMapAdapter(std::shared_ptr<const MapSnapshot> snapshot,
-                             UnknownPolicy policy = UnknownPolicy::Block)
-      : snapshot_(std::move(snapshot)), policy_(policy) {}
+                             UnknownPolicy policy = UnknownPolicy::Allow)
+      : snapshot_(std::move(snapshot)), policy_(policy) {
+  }
 
   double getResolution() const;
   int getInflateOccupancy(const Vec3& point) const;

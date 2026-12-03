@@ -1,6 +1,7 @@
 #pragma once
 #include <ego_occupancy/planning_layer.h>
 #include <ego_planner/planning_runtime.h>
+#include <ego_planner/ego_replan_fsm.h>
 
 #include <filesystem>
 #include <fstream>
@@ -28,12 +29,16 @@ class OnlinePlanningSession {
 
  private:
   void recordEvent(const RuntimeEvent& event);
+  RuntimeView runtimeView() const;
   PlanningConfig config_;
   std::filesystem::path directory_;
   double start_m_, goal_m_;
   bool odometry_start_;
   bool mission_mode_;
   std::ofstream events_;
+  std::string last_console_fsm_state_;  // 仅日志线程更新，状态不变时不重复打印。
+  std::unique_ptr<ActiveTrajectoryWriter> active_writer_;  // 仅输出线程使用。
+  std::unique_ptr<EGOReplanFSM> replan_runtime_;
   std::unique_ptr<PlanningRuntime> runtime_;  // 最后构造，先停止后销毁日志。
 };
 }  // namespace ego_planner::app

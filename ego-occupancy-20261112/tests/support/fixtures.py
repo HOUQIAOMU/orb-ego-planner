@@ -22,7 +22,18 @@ def write_fixture(path,kind):
     data+=struct.pack("<Q",count)
     data+=bytes(classify(kind,x,y,z) for x in range(DIMS[0])
                 for y in range(DIMS[1]) for z in range(DIMS[2]))
-    data+=bytes(count)
+    # 保存实际已膨胀的障碍层；Unknown 本身不产生膨胀。
+    mask = bytearray(count)
+    for x in range(DIMS[0]):
+        for y in range(DIMS[1]):
+            for z in range(DIMS[2]):
+                if classify(kind,x,y,z) != 2:
+                    continue
+                for xx in range(max(0,x-2), min(DIMS[0],x+3)):
+                    for yy in range(max(0,y-2), min(DIMS[1],y+3)):
+                        for zz in range(max(0,z-2), min(DIMS[2],z+3)):
+                            mask[(xx*DIMS[1]+yy)*DIMS[2]+zz] = 1
+    data+=mask
     checksum=14695981039346656037
     for value in data: checksum=((checksum^value)*1099511628211)&((1<<64)-1)
     data+=struct.pack("<Q",checksum)

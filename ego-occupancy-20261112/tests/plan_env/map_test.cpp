@@ -10,12 +10,12 @@
 
 using namespace ego_occupancy;
 
-#define CHECK(condition)                                                       \
-  do {                                                                         \
-    if (!(condition)) {                                                        \
-      throw std::runtime_error(std::string(__func__) + ":" +                  \
-                               std::to_string(__LINE__) + " " #condition);     \
-    }                                                                          \
+#define CHECK(condition)                                                                \
+  do {                                                                                  \
+    if (!(condition)) {                                                                 \
+      throw std::runtime_error(std::string(__func__) + ":" + std::to_string(__LINE__) + \
+                               " " #condition);                                         \
+    }                                                                                   \
   } while (false)
 
 template <class Function>
@@ -67,11 +67,15 @@ void GeometryAndUnknown() {
   CHECK(snapshot->query(Vec3(-2, 0, 0)).state == VoxelState::Unknown);
   CHECK(snapshot->worldToIndex(Vec3(-1.99, -1.99, -1.99)).value() == Index(0, 0, 0));
   CHECK(!snapshot->worldToIndex(Vec3(std::numeric_limits<double>::quiet_NaN(), 0, 0)));
-  CHECK((snapshot->indexToWorld(Index(8, 8, 8)) - Vec3(0.125, 0.125, 0.125)).norm() <
-        1e-12);
+  CHECK((snapshot->indexToWorld(Index(8, 8, 8)) - Vec3(0.125, 0.125, 0.125)).norm() < 1e-12);
   CHECK(snapshot->isBlocked(Vec3(-1, 0, 0)));
   CHECK(!snapshot->isBlocked(Vec3(-1, 0, 0), UnknownPolicy::Allow));
   CHECK(snapshot->isBlocked(Vec3(2, 0, 0), UnknownPolicy::Allow));
+  EgoGridMapAdapter ego(snapshot);
+  CHECK(ego.getInflateOccupancy(Vec3(-1, 0, 0)) == 0);
+  CHECK(ego.getInflateOccupancy(Vec3(2, 0, 0)) == 1);
+  EgoGridMapAdapter conservative(snapshot, UnknownPolicy::Block);
+  CHECK(conservative.getInflateOccupancy(Vec3(-1, 0, 0)) == 1);
   Throws([&] { snapshot->indexToWorld(Index(16, 0, 0)); });
 }
 

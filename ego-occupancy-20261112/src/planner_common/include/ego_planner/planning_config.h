@@ -6,6 +6,7 @@ namespace ego_planner {
 
 /// 仅为手持实验参数；不能作为真实机体尺寸和飞行性能的证明。
 struct PlanningConfig {
+  // 用于 ROI 和人工开口的机体半尺寸；碰撞余量由地图 inflation_m 提供，不在视图中重复膨胀。
   Vec3 half_extent = Vec3::Constant(0.05);
   double nominal_speed = 0.5;
   double max_velocity = 1.0;
