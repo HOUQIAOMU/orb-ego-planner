@@ -1,5 +1,10 @@
 #include "online_planning_session.h"
 
+#include <ego_occupancy/io.h>
+#include <ego_planner/planning_map_view.h>
+
+#include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -42,6 +47,171 @@ const char* VoxelName(ego_occupancy::VoxelState state) {
       return "Outside";
   }
   return "Outside";
+}
+
+void WriteVector(std::ostream& out, const Vec3& point) {
+  out << '[';
+  for (int axis = 0; axis < 3; ++axis) {
+    if (axis) {
+      out << ',';
+    }
+    if (std::isfinite(point[axis])) {
+      out << point[axis];
+    } else {
+      out << "null";
+    }
+  }
+  out << ']';
+}
+
+// 输出线程写盘；所有诊断均使用事件冻结的地图，不重新读取后续版本。
+std::string SaveMapDiagnostic(const RuntimeEvent& event, const std::filesystem::path& root,
+                              const PlanningConfig& config) {
+  const auto& emergency = event.emergency_stop_diagnostic;
+  const auto& snapshot = emergency ? emergency->snapshot : event.target_failure_snapshot;
+  const auto& candidate = event.view.candidate;
+  if (!emergency && (!snapshot || !candidate)) {
+    throw std::logic_error("target failure missing snapshot/candidate");
+  }
+  const std::string name = emergency ? "emergency-stop"
+                                     : "target-selection-failure-" +
+                                           std::to_string(candidate->candidate_id);
+  const auto directory = root / name;
+  if (!std::filesystem::create_directory(directory)) {
+    throw std::runtime_error("refusing diagnostic artifact overwrite");
+  }
+  if (snapshot) {
+    ego_occupancy::saveSnapshot(*snapshot, directory / "map.egovox");
+  }
+  std::ofstream out(directory / "diagnostics.json");
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out << std::setprecision(17) << "{\"schema_version\":1,\"kind\":"
+      << Json(emergency ? "EmergencyStop" : "LocalTargetSelectionFailure")
+      << ",\"candidate_id\":" << (candidate ? candidate->candidate_id : 0)
+      << ",\"t_run_s\":" << event.t_run_s
+      << ",\"reason\":" << Json(emergency ? event.view.reason : candidate->plan.reason)
+      << ",\"plan_status\":" << (candidate ? Json(toString(candidate->plan.status)) : "null")
+      << ",\"map\":";
+  if (snapshot) {
+    Stamp(out, snapshot->metadata());
+    out << ",\"frame_id\":" << Json(snapshot->metadata().frame_id)
+        << ",\"resolution_m\":" << snapshot->resolution();
+  } else {
+    out << "null";
+  }
+  if (emergency) {
+    const auto& status = emergency->reader_status;
+    const auto& measured = emergency->measured_state;
+    out << ",\"state\":" << Json(event.view.execution_state)
+        << ",\"validity\":" << Json(toString(event.view.validity))
+        << ",\"snapshot_available\":" << (snapshot ? "true" : "false")
+        << ",\"snapshot_usable_at_stop\":" << (emergency->snapshot_usable ? "true" : "false")
+        << ",\"snapshot_age_ms_at_stop\":";
+    if (snapshot) {
+      out << std::chrono::duration<double, std::milli>(event.time - snapshot->metadata().received)
+                 .count();
+    } else {
+      out << "null";
+    }
+    out << ",\"reader_status\":{\"accepting\":" << (status.accepting ? "true" : "false")
+        << ",\"valid\":" << (status.valid ? "true" : "false") << ",\"epoch\":" << status.epoch
+        << ",\"reason\":" << Json(status.reason) << '}'
+        << ",\"measured_state_id\":" << measured.state_id
+        << ",\"measured_state_valid\":" << (measured.valid ? "true" : "false")
+        << ",\"camera_position_m\":";
+    WriteVector(out, measured.T_world_camera.translation());
+    out << ",\"odometry\":";
+    if (measured.odometry) {
+      const auto& odom = *measured.odometry;
+      out << "{\"pose_valid\":" << (odom.pose_valid ? "true" : "false")
+          << ",\"velocity_valid\":" << (odom.velocity_valid ? "true" : "false")
+          << ",\"position_m\":";
+      WriteVector(out, odom.position_w_m);
+      out << ",\"velocity_mps\":";
+      WriteVector(out, odom.velocity_w_mps);
+      out << '}';
+    } else {
+      out << "null";
+    }
+    if (event.view.safety_certificate) {
+      const auto& proof = *event.view.safety_certificate;
+      out << ",\"safety_certificate\":{\"trajectory_id\":" << proof.trajectory_id
+          << ",\"checked_from_run_s\":" << proof.checked_from_run_s
+          << ",\"verified_until_run_s\":" << proof.verified_until_run_s
+          << ",\"status\":" << Json(toString(proof.report.status))
+          << ",\"first_unproved_begin_s\":" << proof.report.collision_begin
+          << ",\"first_unproved_end_s\":" << proof.report.collision_end << ",\"map\":";
+      Stamp(out, proof.map);
+      out << '}';
+    }
+  }
+  const auto query = [&](const char* label, const Vec3& point) {
+    const auto voxel = snapshot->query(point);
+    const auto index = snapshot->worldToIndex(point);
+    bool point_free = false;
+    if (index) {
+      // 一圈相邻格覆盖 pointFree 的闭合接触检查。
+      Roi roi;
+      roi.minimum = (*index - Index::Ones()).cwiseMax(Index::Zero());
+      roi.maximum_exclusive = (*index + Index::Constant(2)).cwiseMin(snapshot->dimensions());
+      PlanningMapView view(snapshot, roi, config.half_extent,
+                           WorkBudget{Clock::time_point::max(), nullptr});
+      point_free = view.pointFree(point);
+    }
+    out << ',' << Json(label) << ":{\"position_m\":";
+    WriteVector(out, point);
+    out << ",\"voxel_index\":";
+    if (index) {
+      out << '[' << index->x() << ',' << index->y() << ',' << index->z() << ']';
+    } else {
+      out << "null";
+    }
+    out << ",\"voxel_state\":" << Json(VoxelName(voxel.state))
+        << ",\"inflated\":" << (voxel.inflated ? "true" : "false")
+        << ",\"point_free\":" << (point_free ? "true" : "false") << '}';
+  };
+  if (snapshot) {
+    query("mission_goal", event.view.final_goal);
+    if (candidate) {
+      query("planning_start", candidate->request.start.position);
+    }
+    if (emergency && event.view.active_trajectory) {
+      const auto& trajectory = event.view.active_trajectory->trajectory;
+      const double relative = std::clamp(event.t_run_s - trajectory.startRunSeconds(), 0.,
+                                         trajectory.duration());
+      query("reference_at_stop", trajectory.sample(relative).position);
+    }
+  }
+  if (emergency) {
+    // 同时保存最后候选和活动曲线；各自报告保留原验证版本，不能冒充停止地图版本。
+    if (candidate) {
+      const auto last = directory / "last-candidate";
+      std::filesystem::create_directory(last);
+      savePlanningResult(last, candidate->plan, candidate->request, config,
+                         "EmergencyStopLastCandidate");
+    }
+    if (event.view.active_trajectory) {
+      const auto& active = *event.view.active_trajectory;
+      const auto path = directory / "active-trajectory";
+      std::filesystem::create_directory(path);
+      savePlanningResult(path, active.candidate->plan, active.candidate->request, config,
+                         "EmergencyStopActiveReference");
+      saveSampledTrajectory(path, active.trajectory, active.candidate->plan.planned_on.frame_id);
+      out << ",\"active_trajectory_id\":" << active.trajectory.trajectoryId()
+          << ",\"active_start_run_s\":" << active.trajectory.startRunSeconds()
+          << ",\"active_duration_s\":" << active.trajectory.duration();
+    }
+  }
+  out << ",\"collision_policy\":\"occupied_or_inflated;unknown_allowed\"}\n";
+  out.close();
+  std::ofstream complete(directory / "artifact-complete.json");
+  complete.exceptions(std::ios::failbit | std::ios::badbit);
+  complete << "{\"complete\":true,\"snapshot\":" << (snapshot ? "\"map.egovox\"" : "null")
+           << ",\"diagnostics\":\"diagnostics.json\"}\n";
+  complete.close();
+  std::cout << "PLANNING_DIAGNOSTIC " << (emergency ? "emergency_stop=" : "target_failure=")
+            << directory.string() << " snapshot_available=" << bool(snapshot) << std::endl;
+  return snapshot ? name + "/map.egovox" : std::string{};
 }
 
 std::vector<Vec3> Sample(const Bspline& curve) {
@@ -206,6 +376,9 @@ void OnlinePlanningSession::recordEvent(const RuntimeEvent& e) {
   if ((e.kind == "TrajectoryActivated" || e.kind == "TrajectorySwitched") && v.active_trajectory) {
     active_writer_->activate(v.active_trajectory->trajectory);
   }
+  const bool has_diagnostic = e.target_failure_snapshot || e.emergency_stop_diagnostic;
+  const std::string failure_snapshot_path =
+      has_diagnostic ? SaveMapDiagnostic(e, directory_, config_) : std::string{};
   if (e.kind == "StopRequested" && active_writer_ && v.active_trajectory) {
     active_writer_->stop(e.t_run_s, v.reason);
   }
@@ -221,6 +394,12 @@ void OnlinePlanningSession::recordEvent(const RuntimeEvent& e) {
           << ",\"map_age_ms\":" << v.map_age_ms << ",\"pending_ms\":" << v.pending_ms
           << ",\"validation_ms\":" << v.last_validation_ms << ",\"observed_map\":";
   Stamp(events_, v.observed_map);
+  if (!failure_snapshot_path.empty()) {
+    events_ << ",\"failure_snapshot\":" << Json(failure_snapshot_path);
+  }
+  if (e.emergency_stop_diagnostic) {
+    events_ << ",\"emergency_diagnostic\":" << Json("emergency-stop/diagnostics.json");
+  }
   events_ << ",\"request_id\":" << v.request_id << ",\"solves\":" << v.solve_count
           << ",\"revalidations\":" << v.revalidation_count
           << ",\"discarded\":" << v.discarded_count;

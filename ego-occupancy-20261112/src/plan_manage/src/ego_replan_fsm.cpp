@@ -206,9 +206,12 @@ struct EGOReplanFSM::Impl {
   }
 
   void EmitLocked(const std::string& kind, std::optional<TrajectorySample> sample = std::nullopt,
-                  std::optional<TrajectorySample> previous = std::nullopt) {
+                  std::optional<TrajectorySample> previous = std::nullopt,
+                  std::shared_ptr<const occ::MapSnapshot> failure_snapshot = {},
+                  std::shared_ptr<const EmergencyStopDiagnostic> emergency = {}) {
     const auto now = Clock::now();
-    RuntimeEvent event{kind, output, now, std::move(sample), std::move(previous), RunSeconds(now)};
+    RuntimeEvent event{kind, output, now, std::move(sample), std::move(previous), RunSeconds(now),
+                       std::move(failure_snapshot), std::move(emergency)};
     {
       std::lock_guard<std::mutex> lock(output_mutex);
       // 停止事件保留一个额外槽位；采样积压不能无限占用板端内存。
@@ -234,8 +237,17 @@ struct EGOReplanFSM::Impl {
     output.has_task = false;
     output.validity = TrajectoryValidity::Invalid;
     output.reason = reason;
+    std::shared_ptr<EmergencyStopDiagnostic> diagnostic;
+    if (target == FSMExecState::EMERGENCY_STOP) {
+      diagnostic = std::make_shared<EmergencyStopDiagnostic>();
+      // acquire() 会拒绝超龄/失效图；排查异常需要保留此刻仍可取得的历史图。
+      diagnostic->snapshot = reader.latestForDisplay();
+      diagnostic->reader_status = reader.status();
+      diagnostic->snapshot_usable = reader.isUsable(diagnostic->snapshot, Clock::now());
+      diagnostic->measured_state = state;
+    }
     StateLocked(target);
-    EmitLocked("StopRequested");
+    EmitLocked("StopRequested", std::nullopt, std::nullopt, {}, std::move(diagnostic));
   }
 
   bool CurrentLocked(const Job& value) const {
@@ -273,11 +285,12 @@ struct EGOReplanFSM::Impl {
     EmitLocked("Status");
   }
 
-  void RejectLocked(const std::string& reason) {
+  void RejectLocked(const std::string& reason,
+                    std::shared_ptr<const occ::MapSnapshot> failure_snapshot = {}) {
     output.pending_trajectory.reset();
     output.reason = reason;
     ++output.discarded_count;
-    EmitLocked("CandidateRejected");
+    EmitLocked("CandidateRejected", std::nullopt, std::nullopt, std::move(failure_snapshot));
     StateLocked(output.active_trajectory ? FSMExecState::EXEC_TRAJ : FSMExecState::GEN_NEW_TRAJ);
   }
 
@@ -677,7 +690,11 @@ struct EGOReplanFSM::Impl {
     candidate->local_target_reference_time_s = result.target.reference_time_s;
     candidate->request = result.request;
     candidate->plan = std::move(result.plan);
-    snapshot.reset();  // 释放求解版本租约，再获取最新版本。
+    // 选点失败时保留原求解版本，不能在日志线程重新 acquire 最新图代替。
+    auto failure_snapshot = !result.target.valid && candidate->plan.status == PlanStatus::GoalBlocked
+                                ? snapshot
+                                : std::shared_ptr<const occ::MapSnapshot>{};
+    snapshot.reset();  // 正常路径释放租约；失败路径由诊断事件短暂保留。
     auto latest = reader.acquire();
     if (candidate->plan.status == PlanStatus::Success && candidate->plan.trajectory && latest &&
         budget.status() == WorkStatus::Ready) {
@@ -713,7 +730,7 @@ struct EGOReplanFSM::Impl {
     }
     output.candidate = candidate;
     if (RunSeconds() >= value.switch_at_s) {
-      RejectLocked("MissedSwitchDeadline");
+      RejectLocked("MissedSwitchDeadline", std::move(failure_snapshot));
       return;
     }
     if (!attitude_error.empty()) {
@@ -728,7 +745,7 @@ struct EGOReplanFSM::Impl {
                                            toString(candidate->latest_validation.status)
                                      : std::string(toString(candidate->plan.status)) + ": " +
                                            candidate->plan.reason);
-      RejectLocked(reason);
+      RejectLocked(reason, std::move(failure_snapshot));
       return;
     }
     ++output.revalidation_count;

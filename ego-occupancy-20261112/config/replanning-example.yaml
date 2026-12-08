@@ -1,9 +1,9 @@
 # World coordinates in the current occupancy map, in meters.
 frame_id: slam_local
-goal_m: [0.5, 2.0, 0.0]
+goal_m: [2.0, 1.0, 0.0]
 
 # Task 3 rolling scheduler: horizon and progress/terminal distance thresholds.
-planning_horizon_m: 1.5
+planning_horizon_m: 0.8
 replan_distance_m: 0.5
 no_replan_distance_m: 0.75
 start_from_rest: false

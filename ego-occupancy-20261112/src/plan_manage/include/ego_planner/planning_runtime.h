@@ -115,6 +115,14 @@ struct RuntimeView {
   std::size_t discarded_count = 0;
 };
 
+// 在停止入口冻结上下文；历史图可能超龄/失效，不能作为执行许可。
+struct EmergencyStopDiagnostic {
+  std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot;
+  ego_occupancy::ReaderStatus reader_status;
+  bool snapshot_usable = false;
+  RuntimeState measured_state;
+};
+
 struct RuntimeEvent {
   std::string kind;
   RuntimeView view;
@@ -122,6 +130,9 @@ struct RuntimeEvent {
   std::optional<TrajectorySample> sample{};
   std::optional<TrajectorySample> previous_sample{};  // 切换时旧段的同一绝对时刻。
   double t_run_s = 0;
+  // 仅失败事件短暂持有原求解版本，日志线程落盘后释放，不进入 RuntimeView。
+  std::shared_ptr<const ego_occupancy::MapSnapshot> target_failure_snapshot{};
+  std::shared_ptr<const EmergencyStopDiagnostic> emergency_stop_diagnostic{};
 };
 
 /// 单worker、有界最新输入；算法与IO回调均不在状态锁内执行。

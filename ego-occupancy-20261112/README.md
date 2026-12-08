@@ -1,5 +1,29 @@
 # EGO 占据建图与无 ROS 规划
 
+## 重新编译项目（板端）
+
+修改代码或 CMake 配置后，在开发板终端执行。以下命令沿用现有构建选项，并增量编译整个工程：
+
+```bash
+cd /home/lckfb/orb-slam3/ego-occupancy-20261112
+cmake -S . -B build/release
+cmake --build build/release -j2
+```
+
+如果只需要更新在线建图与动态规划主程序，最后一条命令可替换为：
+
+```bash
+cmake --build build/release --target ego-rgbd-map -j2
+```
+
+主程序输出到 `build/release/bin/ego-rgbd-map`。编译成功后，重新运行原启动脚本即可使用新版本。
+
+首次构建，或修改 ORB 核心库／桥接库后，使用包含 ABI 检查和 ORB 重链接的完整构建入口：
+
+```bash
+bash /home/lckfb/orb-slam3/scripts/build_ego_occupancy.sh
+```
+
 本项目在 RK3576 上使用 Orbbec 或 D435i、ORB-SLAM3 和同进程占据地图，提供实时／回放建图、地图保存加载、离线 A* 与 B 样条规划，以及静态探针和实测里程计起点的轨迹预览。
 
 工程位置：`/home/lckfb/orb-slam3/ego-occupancy-20261112`。父项目 `scripts/` 提供板端入口，在线建图脚本的实现保存在本工程的 `scripts/run_ego_occupancy.sh`。

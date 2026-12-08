@@ -1,5 +1,7 @@
+#include <ego_occupancy/io.h>
 #include <unistd.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <thread>
 
@@ -214,6 +216,75 @@ int main() {
                            "request-1-candidate-1/attitude-reference.json");
     const std::string attitude_log((std::istreambuf_iterator<char>(attitude)), {});
     CHECK(attitude_log.find("\"yaw_rad\":0.2") != std::string::npos);
+    // 局部目标筛选失败必须保存当次版本，而不是日志落盘时的新地图。
+    const char* retained_failure = std::getenv("EGO_TARGET_FAILURE_ARTIFACT_DIR");
+    const auto failure_root = retained_failure ? std::filesystem::path(retained_failure)
+                                               : std::filesystem::path(root.string() + "-target-failure");
+    ego_occupancy::Config failure_mc = mc;
+    failure_mc.max_age_sec = 10;
+    failure_mc.inflation = Vec3::Constant(.1);
+    ego_occupancy::OccupancyMapper failure_map(failure_mc);
+    failure_map.reset(source, Vec3::Zero());
+    const Vec3 blocked_goal(.85, .05, .05);
+    for (int i = 1; i <= 5; ++i) {
+      ego_occupancy::RayObservation o;
+      o.source = source;
+      o.origin = Vec3::Constant(.05);
+      o.frame_index = i;
+      o.timestamp_sec = i;
+      o.received = Clock::now();
+      o.rays.push_back({blocked_goal, true});
+      CHECK(failure_map.integrate(o).published);
+    }
+    CHECK(failure_map.reader().acquire()->query(blocked_goal).state ==
+          ego_occupancy::VoxelState::Occupied);
+    auto failure_mission = mission_cfg;
+    failure_mission.goal_m = blocked_goal;
+    failure_mission.planning_horizon_m = .02;  // 小于一格，确定触发无前进量的选点失败。
+    app::OnlinePlanningSession failing(failure_map.reader(), cfg, failure_root, .5, .9, true,
+                                      failure_mission);
+    auto failure_pose = mission_pose;
+    failure_pose.T_world_camera[12] = .05f;
+    failure_pose.T_world_camera[13] = .05f;
+    failure_pose.T_world_camera[14] = .05f;
+    auto failure_odom = mission_odom;
+    failure_odom.position_w_m = Vec3::Constant(.05);
+    failure_odom.velocity_w_mps.setZero();
+    failure_odom.received = Clock::now();
+    failing.update(failure_pose, 32, failure_odom.received, true, failure_odom);
+    waitFor([&] {
+      return failing.layer().reason.find("NoTraversableLocalTarget") != std::string::npos;
+    });
+    // 失败后立即发布新版本；已保存的租约仍须精确对应 sequence=5。
+    ego_occupancy::RayObservation newer;
+    newer.source = source;
+    newer.origin = Vec3::Constant(.05);
+    newer.frame_index = 6;
+    newer.timestamp_sec = 6;
+    newer.received = Clock::now();
+    newer.rays.push_back({Vec3(1.2, .05, .05), false});
+    CHECK(failure_map.integrate(newer).published);
+    const auto failure_dir = failure_root / "target-selection-failure-1";
+    waitFor([&] { return std::filesystem::exists(failure_dir / "artifact-complete.json"); });
+    failing.stop();
+    const auto saved_failure = ego_occupancy::loadSnapshot(failure_dir / "map.egovox");
+    CHECK(saved_failure->metadata().sequence == 5);
+    CHECK(saved_failure->metadata().source == source);
+    CHECK(saved_failure->query(blocked_goal).state == ego_occupancy::VoxelState::Occupied);
+    CHECK(saved_failure->query(blocked_goal).inflated);
+    std::ifstream failure_json(failure_dir / "diagnostics.json");
+    const std::string failure_log((std::istreambuf_iterator<char>(failure_json)), {});
+    CHECK(failure_log.find("NoTraversableLocalTarget") != std::string::npos);
+    CHECK(failure_log.find("\"voxel_state\":\"Occupied\"") != std::string::npos);
+    CHECK(failure_log.find("\"inflated\":true") != std::string::npos);
+    CHECK(failure_log.find("\"point_free\":false") != std::string::npos);
+    std::ifstream failure_events(failure_root / "events.jsonl");
+    const std::string failure_event_log((std::istreambuf_iterator<char>(failure_events)), {});
+    CHECK(failure_event_log.find("target-selection-failure-1/map.egovox") != std::string::npos);
+    CHECK(failing.error().empty());
+    if (!retained_failure) {
+      std::filesystem::remove_all(failure_root);
+    }
     std::filesystem::remove_all(mission_root);
     std::filesystem::remove(mission_file);
     moving_pose(1, 3) = -.5f;
