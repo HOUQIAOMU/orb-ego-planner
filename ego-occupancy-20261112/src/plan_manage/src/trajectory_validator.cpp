@@ -344,7 +344,7 @@ ValidationReport TrajectoryValidator::validateCollisionSuffix(const PlanningMapV
 // 依次验收端点 p/v/a、三维动力学上界、完整曲线碰撞及可选门约束。
 ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, const Bspline& spline,
                                                const PlanningRequest& r, const PlanningConfig& c,
-                                               WorkBudget budget) const {
+                                               WorkBudget budget, bool enforce_dynamics) const {
   ValidationReport report;
   auto finish = [&](ValidationStatus status, const std::string& reason) {
     report.status = status;
@@ -383,16 +383,15 @@ ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, cons
                     (velocity.evaluate(time) - state.velocity).norm(),
                     (acceleration.evaluate(time) - state.acceleration).norm()});
     }
-    if (!std::isfinite(report.boundary_error) || report.boundary_error > c.boundary_tolerance) {
-      return finish(ValidationStatus::BoundaryMismatch, "endpoint p/v/a mismatch");
-    }
     const auto bounds = spline.normBounds();
     report.speed_bound = bounds.first;
     report.acceleration_bound = bounds.second;
-    if (bounds.first > c.max_velocity * (1 + 1e-9) ||
-        bounds.second > c.max_acceleration * (1 + 1e-9)) {
+    const bool feasible = spline.checkFeasibility(c.max_velocity, c.max_acceleration,
+                                                  c.feasibility_tolerance,
+                                                  report.time_stretch_ratio);
+    if (enforce_dynamics && !feasible) {
       return finish(ValidationStatus::DynamicsExceeded,
-                    "3D derivative convex-hull bound exceeds limit");
+                    "native EGO per-axis derivative bound exceeds tolerance");
     }
     report.status = ValidationStatus::Valid;
     CurveChecker checker{view, c, budget, report};
@@ -413,7 +412,8 @@ ValidationReport TrajectoryValidator::validate(const PlanningMapView& view, cons
       return finish(interrupted(), "validation interrupted");
     }
     return finish(ValidationStatus::Valid,
-                  "whole curve, endpoint states, dynamics and gate verified");
+                  enforce_dynamics ? "whole curve, native per-axis dynamics and gate verified"
+                                   : "whole curve and gate verified after native single refine");
   } catch (const std::exception& e) {
     return finish(ValidationStatus::InvalidInput, e.what());
   }

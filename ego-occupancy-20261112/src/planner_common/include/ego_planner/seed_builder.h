@@ -9,6 +9,8 @@ namespace ego_planner {
 class ReferenceTrajectory {
  public:
   static ReferenceTrajectory MinimumJerk(const PlanningRequest& request, double duration);
+  static ReferenceTrajectory MinimumJerk(const PlanningRequest& request,
+                                         const std::vector<double>& segment_durations);
   Vec3 evaluate(double time, int derivative_order = 0) const;
   double duration() const;
 
@@ -24,6 +26,7 @@ struct Seed {
   ReferenceTrajectory reference;
   Bspline spline;
   double interval;
+  std::array<Vec3, 4> boundary{Vec3::Zero(), Vec3::Zero(), Vec3::Zero(), Vec3::Zero()};
 };
 
 /// 均匀三次样条的精确端点；首尾三列由p/v/a唯一确定。

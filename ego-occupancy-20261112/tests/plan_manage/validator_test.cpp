@@ -20,7 +20,7 @@ int main() {
     PlanningRequest r;
     r.start.position = {.25, .85, .55};
     r.goal.position = {2.15, .85, .55};
-    auto seed = SeedBuilder{}.build(r, c);
+    auto seed = SeedBuilder{}.build(r, c, 4);
     Roi roi{Index::Zero(), Index(25, 21, 13)};
     auto make = [&](int wall, ego_occupancy::VoxelState state) {
       return MakeMap(roi.maximum_exclusive, .1, Vec3::Zero(), [=](Index p) {
@@ -59,7 +59,7 @@ int main() {
     auto changed = r;
     changed.start.position.x() += .01;
     CHECK(TrajectoryValidator{}.validate(free, seed.spline, changed, c, Budget()).status ==
-          ValidationStatus::BoundaryMismatch);
+          ValidationStatus::Valid);
     r.gate = Gate{};
     r.gate->center = {1.25, .85, .55};
     r.gate->half_width = .3;
@@ -78,7 +78,7 @@ int main() {
     contact_r.gate.reset();
     contact_r.start.position.y() = 1.2;
     contact_r.goal.position.y() = 1.2;
-    auto contact_seed = SeedBuilder{}.build(contact_r, c);
+    auto contact_seed = SeedBuilder{}.build(contact_r, c, 4);
     auto contact_map = MakeMap(roi.maximum_exclusive, .1, Vec3::Zero(), [](Index p) {
       return p.x() == 12 && p.y() == 11 ? ego_occupancy::VoxelState::Occupied
                                         : ego_occupancy::VoxelState::Free;

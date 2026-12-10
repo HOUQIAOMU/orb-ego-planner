@@ -2,9 +2,10 @@
 # 只支持平面key:value和[x,y,z]，未知/重复键会拒绝。
 # 几何半尺寸用于 ROI/人工开口。避障间距由 map-config 的 inflation_m 唯一提供，须覆盖本尺寸。
 half_extent: [0.05, 0.05, 0.05]
-nominal_speed: 0.2
+# 原版 EGO：max_velocity 同时决定参考时间、初始 ts 和逐轴速度上限。
 max_velocity: 1.0
 max_acceleration: 2.0
+feasibility_tolerance: 0.05  # 动力学硬验收相对容差；速度/加速度均按轴判断
 control_point_spacing: 0.15
 roi_margin: 0.5
 soft_clearance: 0.05
@@ -18,5 +19,5 @@ max_validation_visits: 300000
 max_subdivision_depth: 22
 max_iterations: 120
 max_restarts: 4
-max_time_adjustments: 3
+max_time_adjustments: 1
 allow_roi_expansion: true

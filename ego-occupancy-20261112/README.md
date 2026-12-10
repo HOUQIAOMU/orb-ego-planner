@@ -237,3 +237,9 @@ EGO_TEST_DESKTOP=1 DISPLAY=:0 ctest --test-dir build/release --output-on-failure
 - 默认 RGB-D 地图沿初始相机光学轴。启用里程计配置时，规划系的竖直方向由水平初始化和配置中的安装补偿决定。
 
 开发与验收见 [目录迁移记录](docs/layout-migration-2026-11-16.md)、[在线静态实验](docs/online-static-experiment-2026-11-16.md)。历史文档中的旧路径保留为开发记录，当前路径以本README与迁移清单为准。
+
+### 速度与时间参数（原版 EGO 机制）
+
+规划配置使用 `max_velocity` 同时控制参考时间、初始 B 样条间隔和逐轴速度限制；`nominal_speed` 已移除，旧配置必须删除该字段。`max_acceleration` 控制时间估计和逐轴加速度上限，`feasibility_tolerance` 默认 0.05。
+
+全局参考按原版首末段各乘 2；局部种子采用原版多项式时间估计及 `1.2*control_point_spacing/max_velocity` 初始间隔，再自适应采样。超限后按原版做一次节点加时、重采样、带边界导数参数化和 refine；refine 后保留几何检查，不重复硬验动力学或继续加时。端点最小二乘误差及三维速度上界只记录，不作为额外拒绝条件。逐轴限速允许斜向合速度超过 `max_velocity`，设定上限也不保证短距离巡航达到该值。

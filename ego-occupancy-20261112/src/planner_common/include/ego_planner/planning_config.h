@@ -8,9 +8,9 @@ namespace ego_planner {
 struct PlanningConfig {
   // 用于 ROI 和人工开口的机体半尺寸；碰撞余量由地图 inflation_m 提供，不在视图中重复膨胀。
   Vec3 half_extent = Vec3::Constant(0.05);
-  double nominal_speed = 0.5;
   double max_velocity = 1.0;
   double max_acceleration = 2.0;
+  double feasibility_tolerance = 0.05;
   double control_point_spacing = 0.15;
   double roi_margin = 0.5;
   double soft_clearance = 0.05;
@@ -27,7 +27,7 @@ struct PlanningConfig {
   int max_subdivision_depth = 22;
   int max_iterations = 120;
   int max_restarts = 4;
-  int max_time_adjustments = 3;
+  int max_time_adjustments = 1;  // Native EGO performs at most one time enlargement.
   bool allow_roi_expansion = true;
 };
 

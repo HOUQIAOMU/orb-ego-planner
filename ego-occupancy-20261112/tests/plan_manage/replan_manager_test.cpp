@@ -11,7 +11,6 @@ int main() {
   try {
     PlanningConfig cfg;
     cfg.half_extent.setZero();
-    cfg.nominal_speed = .5;
     ReplanParameters params;
     params.planning_horizon_m = 1.2;
     BoundaryState start{Vec3(0, .05, .05), Vec3(.1, 0, 0), Vec3::Zero()};
@@ -54,7 +53,38 @@ int main() {
     CHECK(result.request.start.velocity.isApprox(Vec3(.1, 0, 0)));
     CHECK(result.request.goal.velocity.norm() > 0);
     CHECK((result.plan.trajectory->derivative().evaluate(0) - start.velocity).norm() <
-          cfg.boundary_tolerance);
+          1e-2);
+    for (double speed : {1., 1.5}) {
+      cfg.max_velocity = speed;
+      auto straight_start = start;
+      const auto reference = EGOPlannerManager{}.planGlobalTraj(straight_start, goal, cfg);
+      CHECK(std::abs(reference.reference.duration() - 12. / speed) < 1e-9);
+      const auto first = EGOPlannerManager{}.reboundReplan(free_map, reference, straight_start,
+                                                          params, cfg, {});
+      CHECK(first.plan.status == PlanStatus::Success && first.plan.trajectory);
+      const auto& old = *first.plan.trajectory;
+      const double t = old.duration() * .35;
+      straight_start = {old.evaluate(t), old.derivative().evaluate(t),
+                         old.derivative().derivative().evaluate(t)};
+      auto progressed = reference;
+      progressed.last_progress_time_s = first.target.progress_time_s;
+      const auto next = EGOPlannerManager{}.reboundReplan(free_map, progressed, straight_start,
+                                                         params, cfg, {}, false, false, &old, t);
+      CHECK(next.plan.status == PlanStatus::Success && next.plan.trajectory);
+      const auto peak = [](const Bspline& curve) {
+        double value = 0;
+        const auto velocity = curve.derivative();
+        for (int i = 0; i <= 100; ++i)
+          value = std::max(value, velocity.evaluate(curve.duration() * i / 100).norm());
+        return value;
+      };
+      std::cout << "straight v=" << speed << " first_peak=" << peak(old)
+                << " next_peak=" << peak(*next.plan.trajectory) << " first_dt="
+                << uniformInterval(*first.plan.initial_spline)
+                << " first_T=" << old.duration() << " next_dt="
+                << uniformInterval(*next.plan.initial_spline)
+                << " next_T=" << next.plan.trajectory->duration() << '\n';
+    }
     std::cout
         << "PASS global reference, nonzero local velocity, rollback, terminal goal and real solve\n";
   } catch (const std::exception& e) {

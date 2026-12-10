@@ -12,6 +12,9 @@ class Bspline {
   Eigen::Vector3d evaluate(double t) const;
   Bspline derivative() const;
   Bspline scaledTime(double factor) const;
+  bool checkFeasibility(double max_velocity, double max_acceleration, double tolerance,
+                        double& ratio) const;
+  Bspline lengthenTime(double ratio) const;
   std::pair<double, double> normBounds() const;  // 保守的三维速度/加速度范数上界。
   double duration() const;
   int degree() const { return degree_; }

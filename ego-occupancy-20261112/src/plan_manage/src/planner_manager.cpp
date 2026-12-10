@@ -31,12 +31,17 @@ GlobalTrajData EGOPlannerManager::planGlobalTraj(const BoundaryState& start, con
   request.start = start;
   request.goal.position = goal;
   validateRequest(request, config);
-  // 原版首尾段延长时间以容纳加减速；这里复用已去 ROS 的五次边界参考。
-  const double duration = std::max(2., 2. * (goal - start.position).norm() / config.nominal_speed);
-  if (duration > config.max_duration) {
+  const double distance = (goal - start.position).norm();
+  const int pieces = distance > 4.0 ? static_cast<int>(std::floor(distance / 4.0)) + 1 : 1;
+  for (int j = 1; j < pieces; ++j)
+    request.reference_points.push_back(start.position + (goal - start.position) * j / pieces);
+  std::vector<double> times(pieces, distance / pieces / config.max_velocity);
+  times.front() *= 2.;
+  times.back() *= 2.;  // A single segment receives both multipliers, as in native EGO.
+  auto reference = ReferenceTrajectory::MinimumJerk(request, times);
+  if (reference.duration() > config.max_duration)
     throw std::invalid_argument("global reference duration exceeds configured limit");
-  }
-  return {ReferenceTrajectory::MinimumJerk(request, duration), goal, 0.};
+  return {std::move(reference), goal, 0.};
 }
 
 LocalTarget EGOPlannerManager::getLocalTarget(
@@ -49,9 +54,7 @@ LocalTarget EGOPlannerManager::getLocalTarget(
     return target;
   }
   const double end = global.reference.duration();
-  // 同时限制时间和空间采样间隔；回退检查不会跨过整块体素。
-  const double dt = std::min(parameters.planning_horizon_m / (20 * config.max_velocity),
-                             snapshot->resolution() / (2 * config.max_velocity));
+  const double dt = parameters.planning_horizon_m / (20 * config.max_velocity);
   if (!std::isfinite(dt) || dt <= 0 || end <= 0 || !std::isfinite(end)) {
     throw std::invalid_argument("invalid local target horizon/reference");
   }
@@ -121,11 +124,7 @@ LocalTarget EGOPlannerManager::getLocalTarget(
           config.max_velocity * config.max_velocity / (2 * config.max_acceleration);
       if (!final && (global.final_goal - target.boundary.position).norm() >= braking_distance) {
         target.boundary.velocity = global.reference.evaluate(target.reference_time_s, 1);
-        const double speed = target.boundary.velocity.norm();
-        const double limit = std::min(config.nominal_speed, config.max_velocity);
-        if (speed > limit) {
-          target.boundary.velocity *= limit / speed;
-        }
+
       }
       target.reason =
           target.rolled_back ? "TraversableLocalTargetAfterRollback" : "TraversableLocalTarget";
@@ -156,37 +155,19 @@ LocalPlanResult EGOPlannerManager::reboundReplan(
   }
   result.request.goal = result.target.boundary;
   validateRequest(result.request, config);
-  // 非零末速把末端支持控制点推向前方，预检这些固定点能避免明显不可达的边界。
-  if (!result.request.goal.velocity.isZero()) {
-    const auto seed = SeedBuilder{}.build(result.request, config);
-    const auto& controls = seed.spline.controlPoints();
-    Vec3 low = controls.rightCols(3).rowwise().minCoeff();
-    Vec3 high = controls.rightCols(3).rowwise().maxCoeff();
-    PlanningMapView view(snapshot, TargetRoi(*snapshot, low, high, config), config.half_extent,
-                         budget, config.max_roi_voxels);
-    for (Eigen::Index i = controls.cols() - 3; i < controls.cols(); ++i) {
-      if (!view.pointFree(controls.col(i))) {
-        result.request.goal.velocity.setZero();
-        result.reduced_terminal_velocity = true;
-        break;
-      }
-    }
+  if ((start.position - result.request.goal.position).norm() < .2) {
+    result.plan.status = PlanStatus::InvalidInput;
+    result.plan.reason = "native EGO local target is too close";
+    return result;
   }
-  const auto plan = [&]() {
-    const auto seed = SeedBuilder{}.buildReplan(result.request, config, previous, previous_time,
-                                                force_polynomial, random_polynomial);
-    return PlannerCore{}.plan(snapshot, result.request, config, budget, &seed);
-  };
-  result.plan = plan();
-  const bool retry = result.plan.validation.status == ValidationStatus::DynamicsExceeded ||
-                     result.plan.validation.status == ValidationStatus::Collision ||
-                     result.plan.status == PlanStatus::ConstraintFailure;
-  // 保留后端的末速可达性回退；每次都按新的边界重新生成初值。
-  if (retry && result.plan.status != PlanStatus::Success &&
-      !result.request.goal.velocity.isZero() && budget.status() == WorkStatus::Ready) {
-    result.request.goal.velocity.setZero();
-    result.reduced_terminal_velocity = true;
-    result.plan = plan();
+  const auto seed = SeedBuilder{}.buildReplan(result.request, config, previous, previous_time,
+                                              force_polynomial, random_polynomial);
+  if (previous && !force_polynomial && seed.spline.controlPoints().cols() - 2 >
+      parameters.planning_horizon_m / config.control_point_spacing * 3) {
+    const auto polynomial = SeedBuilder{}.build(result.request, config);
+    result.plan = PlannerCore{}.plan(snapshot, result.request, config, budget, &polynomial);
+  } else {
+    result.plan = PlannerCore{}.plan(snapshot, result.request, config, budget, &seed);
   }
   return result;
 }

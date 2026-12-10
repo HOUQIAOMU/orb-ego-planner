@@ -72,6 +72,53 @@ Bspline Bspline::scaledTime(double factor) const {
   auto knots = ((knots_.array() - knots_[degree_]) * factor + knots_[degree_]).matrix().eval();
   return Bspline(points_, degree_, std::move(knots));
 }
+// Native EGO checkFeasibility: component-wise derivative control point limits.
+bool Bspline::checkFeasibility(double limit_vel, double limit_acc, double tolerance,
+                               double& ratio) const {
+  if (degree_ != 3 || !std::isfinite(limit_vel) || limit_vel <= 0 ||
+      !std::isfinite(limit_acc) || limit_acc <= 0 ||
+      !std::isfinite(tolerance) || tolerance < 0)
+    throw std::invalid_argument("invalid feasibility limits");
+  bool feasible = true;
+  double max_vel = -1., max_acc = -1.;
+  const double velocity_limit = limit_vel * (1 + tolerance) + 1e-4;
+  const double acceleration_limit = limit_acc * (1 + tolerance) + 1e-4;
+  for (Eigen::Index i = 0; i < points_.cols() - 1; ++i) {
+    const Eigen::Vector3d vel = degree_ * (points_.col(i + 1) - points_.col(i)) /
+                                   (knots_[i + degree_ + 1] - knots_[i + 1]);
+    if ((vel.cwiseAbs().array() > velocity_limit).any()) {
+      feasible = false;
+      max_vel = std::max(max_vel, vel.cwiseAbs().maxCoeff());
+    }
+  }
+  for (Eigen::Index i = 0; i < points_.cols() - 2; ++i) {
+    const Eigen::Vector3d acc = degree_ * (degree_ - 1) *
+        ((points_.col(i + 2) - points_.col(i + 1)) /
+             (knots_[i + degree_ + 2] - knots_[i + 2]) -
+         (points_.col(i + 1) - points_.col(i)) /
+             (knots_[i + degree_ + 1] - knots_[i + 1])) /
+        (knots_[i + degree_ + 1] - knots_[i + 2]);
+    if ((acc.cwiseAbs().array() > acceleration_limit).any()) {
+      feasible = false;
+      max_acc = std::max(max_acc, acc.cwiseAbs().maxCoeff());
+    }
+  }
+  ratio = std::max(max_vel / limit_vel, std::sqrt(std::abs(max_acc) / limit_acc));
+  return feasible;
+}
+
+Bspline Bspline::lengthenTime(double ratio) const {
+  const Eigen::Index first = 5, last = knots_.size() - 1 - 5;
+  if (degree_ != 3 || last <= first || !std::isfinite(ratio) || ratio < 1)
+    throw std::invalid_argument("invalid native time enlargement");
+  auto knots = knots_;
+  const double delta = (ratio - 1) * (knots[last] - knots[first]);
+  const double increment = delta / (last - first);
+  for (Eigen::Index i = first + 1; i <= last; ++i) knots[i] += (i - first) * increment;
+  for (Eigen::Index i = last + 1; i < knots.size(); ++i) knots[i] += delta;
+  return Bspline(points_, degree_, std::move(knots));
+}
+
 std::pair<double, double> Bspline::normBounds() const {
   auto velocity = derivative(), acceleration = velocity.derivative();
   return {velocity.points_.colwise().norm().maxCoeff(),
@@ -98,7 +145,7 @@ Bspline Bspline::Parameterize(const std::vector<Eigen::Vector3d>& samples,
   a.block<1, 3>(count + 2, 0) = Eigen::RowVector3d(1, -2, 1) / (dt * dt);
   a.block<1, 3>(count + 3, count - 1) = Eigen::RowVector3d(1, -2, 1) / (dt * dt);
   for (int i = 0; i < 4; ++i) b.row(count + i) = boundary[i].transpose();
-  // 保留原EGO的最小二乘语义；一般输入的端点不保证精确插值，后续仍需边界复核。
+  // 保留原EGO的最小二乘语义；一般输入的端点不保证精确插值，边界误差仅作诊断。
   auto qr = a.colPivHouseholderQr();
   if (qr.rank() != count + 2) throw std::runtime_error("rank deficient parameterization");
   Eigen::MatrixXd points = qr.solve(b).transpose();

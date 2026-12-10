@@ -53,7 +53,9 @@ LocalPlanResult Result(const std::shared_ptr<const occ::MapSnapshot>& map,
   result.plan.status = success ? PlanStatus::Success : PlanStatus::NoPath;
   result.plan.reason = success ? "SyntheticSuccess" : "SyntheticNoPath";
   if (success) {
-    result.plan.trajectory = SeedBuilder{}.build(result.request, config).spline;
+    // Synthetic manager results need >1.6 s for the near/far collision decision fixture.
+    // Keep this timing independent of production seed-time changes.
+    result.plan.trajectory = SeedBuilder{}.build(result.request, config).spline.scaledTime(3.);
     result.plan.validation.status = ValidationStatus::Valid;
   }
   return result;
@@ -87,7 +89,6 @@ int main(int argc, char** argv) {
     publish({-.5, .05, .05}, false);
     PlanningConfig config;
     config.half_extent.setZero();
-    config.nominal_speed = 1;
     config.max_velocity = 3;
     config.max_acceleration = 8;
     ReplanParameters parameters;

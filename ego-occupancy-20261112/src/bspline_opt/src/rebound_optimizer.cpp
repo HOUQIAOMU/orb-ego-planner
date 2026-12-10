@@ -48,7 +48,7 @@ CostEvaluation evaluateObjective(const Eigen::MatrixXd& q, double dt,
     out.gradient.col(proxy.control_index) -= c.collision_weight * derivative * proxy.direction;
   }
   const double inv = 1 / dt, inv2 = inv * inv;
-  // 保留原EGO逐轴软代价；最终动力学限制另用三维范数硬验证。
+  // 原EGO逐轴软代价；最终使用同一逐轴限制及 feasibility_tolerance。
   for (Eigen::Index i = 0; i < q.cols() - 1; ++i)
     for (int axis = 0; axis < 3; ++axis) {
       const double velocity = (q(axis, i + 1) - q(axis, i)) * inv;

@@ -255,7 +255,7 @@ void ActiveTrajectoryWriter::stop(double t_stop_s, const std::string& reason) {
 PlanningConfig loadPlanningConfig(const std::filesystem::path& path) {
   auto values = ReadFlatYaml(path);
   PlanningConfig c;
-  std::map<std::string, double*> real = {{"nominal_speed", &c.nominal_speed},
+  std::map<std::string, double*> real = {{"feasibility_tolerance", &c.feasibility_tolerance},
                                          {"max_velocity", &c.max_velocity},
                                          {"max_acceleration", &c.max_acceleration},
                                          {"control_point_spacing", &c.control_point_spacing},
@@ -450,6 +450,7 @@ void savePlanningResult(const std::filesystem::path& directory, const PlanResult
   validation << ",\"boundary_error\":" << r.validation.boundary_error
              << ",\"speed_bound\":" << r.validation.speed_bound
              << ",\"acceleration_bound\":" << r.validation.acceleration_bound
+             << ",\"time_stretch_ratio\":" << r.validation.time_stretch_ratio
              << ",\"visits\":" << r.validation.visits
              << ",\"collision_span\":" << r.validation.collision_span
              << ",\"collision_begin\":" << r.validation.collision_begin

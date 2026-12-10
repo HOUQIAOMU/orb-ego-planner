@@ -38,7 +38,6 @@ int main() {
     // 同时激活逐轴可行性项，测试完整固定代理目标的解析梯度。
     auto tight = config;
     tight.max_velocity = .05;
-    tight.nominal_speed = .03;
     tight.max_acceleration = .03;
     const auto value = evaluateObjective(q, seed.interval, constraints.constraints, tight,
                                          &seed.spline.controlPoints());

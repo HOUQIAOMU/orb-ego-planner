@@ -29,6 +29,7 @@ struct ValidationReport {
   double boundary_error = 0;
   double speed_bound = 0;
   double acceleration_bound = 0;
+  double time_stretch_ratio = 1;
   std::size_t visits = 0;
   int collision_span = -1;
   double collision_begin = 0;
@@ -46,9 +47,9 @@ class TrajectoryValidator {
   ValidationReport validateCollisionSuffix(const PlanningMapView& view, const Bspline& spline,
                                            double begin_s, const PlanningConfig& config,
                                            WorkBudget budget) const;
-  // 对同一份地图视图完整检查端点、动力学、曲线碰撞和可选门条件。
+  // 端点误差仅记录；原版单次加时/refine后仍检查几何，但不再次硬拒绝动力学。
   ValidationReport validate(const PlanningMapView& view, const Bspline& spline,
                             const PlanningRequest& request, const PlanningConfig& config,
-                            WorkBudget budget) const;
+                            WorkBudget budget, bool enforce_dynamics = true) const;
 };
 }  // namespace ego_planner

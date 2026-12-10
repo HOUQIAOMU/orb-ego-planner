@@ -48,6 +48,25 @@ ReferenceTrajectory ReferenceTrajectory::MinimumJerk(const PlanningRequest& r, d
   for (auto& t : times) {
     t = duration * (0.2 / count + 0.8 * t / length);
   }
+  return MinimumJerk(r, times);
+}
+
+ReferenceTrajectory ReferenceTrajectory::MinimumJerk(
+    const PlanningRequest& r, const std::vector<double>& times) {
+  if (times.size() != r.reference_points.size() + 1 || r.reference_points.size() > 7)
+    throw std::invalid_argument("invalid reference segment count");
+  double duration = 0;
+  for (double t : times) {
+    if (!std::isfinite(t) || t <= 0)
+      throw std::invalid_argument("invalid reference segment duration");
+    duration += t;
+  }
+  if (!std::isfinite(duration) || duration > 600)
+    throw std::invalid_argument("invalid reference duration");
+  std::vector<Vec3> positions{r.start.position};
+  positions.insert(positions.end(), r.reference_points.begin(), r.reference_points.end());
+  positions.push_back(r.goal.position);
+  const int count = static_cast<int>(times.size());
   std::vector<Vec3> velocities(count + 1, Vec3::Zero()), accelerations(count + 1, Vec3::Zero());
   velocities.front() = r.start.velocity;
   velocities.back() = r.goal.velocity;
@@ -158,53 +177,73 @@ double uniformInterval(const Bspline& spline) {
   return dt;
 }
 
+namespace {
+double NativeDuration(const PlanningRequest& r, const PlanningConfig& c) {
+  const double d = (r.goal.position - r.start.position).norm();
+  const double v = c.max_velocity, a = c.max_acceleration;
+  return v * v / a > d ? std::sqrt(d / a) : (d - v * v / a) / v + 2 * v / a;
+}
+
+double NativeInterval(const PlanningRequest& r, const PlanningConfig& c) {
+  return c.control_point_spacing / c.max_velocity *
+         ((r.goal.position - r.start.position).norm() > .1 ? 1.2 : 5.);
+}
+
+Seed SamplePolynomial(const PlanningRequest& r, const PlanningConfig& c,
+                      ReferenceTrajectory reference, double dt) {
+  const double duration = reference.duration();
+  if (duration > c.max_duration || !std::isfinite(dt) || dt <= 0 ||
+      !std::isfinite(1 / (dt * dt)))
+    throw std::invalid_argument("seed duration/interval exceeds resource limit");
+  std::vector<Vec3> samples;
+  double t = 0;
+  bool too_far;
+  // Native EGO samples t<T, reduces ts by 1.5, and requires >=7 samples.
+  dt *= 1.5;
+  do {
+    dt /= 1.5;
+    if (!std::isfinite(duration / dt) || std::ceil(duration / dt) + 2 > c.max_control_points)
+      throw std::length_error("native seed exceeds control point limit");
+    samples.clear();
+    too_far = false;
+    Vec3 last = reference.evaluate(0);
+    for (t = 0; t < duration; t += dt) {
+      const Vec3 point = reference.evaluate(t);
+      if ((last - point).norm() > c.control_point_spacing * 1.5) {
+        too_far = true;
+        break;
+      }
+      last = point;
+      samples.push_back(point);
+    }
+  } while (too_far || samples.size() < 7);
+  t -= dt;
+  const std::array<Vec3, 4> boundary{reference.evaluate(0, 1), r.goal.velocity,
+                                     reference.evaluate(0, 2), reference.evaluate(t, 2)};
+  auto spline = Bspline::Parameterize(samples, boundary, dt);
+  return {std::move(reference), std::move(spline), dt, boundary};
+}
+}  // namespace
+
 Seed SeedBuilder::build(const PlanningRequest& r, const PlanningConfig& c, double scale) const {
   validateRequest(r, c);
-  if (!std::isfinite(scale) || scale < 1 || scale > 100) {
+  if (!std::isfinite(scale) || scale < 1 || scale > 100)
     throw std::invalid_argument("invalid seed duration scale");
-  }
-  double length = 0;
-  Vec3 previous = r.start.position;
-  for (const auto& p : r.reference_points) {
-    length += (p - previous).norm();
-    previous = p;
-  }
-  length += (r.goal.position - previous).norm();
-  const double duration = std::max(2.0, 1.8 * length / c.nominal_speed) * scale;
-  if (duration > c.max_duration) {
-    throw std::invalid_argument("seed duration exceeds limit");
-  }
-  auto reference = ReferenceTrajectory::MinimumJerk(r, duration);
-  // 极小间距可令除法溢出为Inf；先在浮点域截断，再进行有界整数转换。
-  const double requested_spans = std::ceil(length / c.control_point_spacing);
-  const int spans = static_cast<int>(
-      std::clamp(requested_spans, 5.0, static_cast<double>(c.max_control_points) - 3.0));
-  const double dt = duration / spans;
-  std::vector<Vec3> samples;
-  for (int i = 0; i <= spans; ++i) {
-    samples.push_back(reference.evaluate(i * dt));
-  }
-  const std::array<Vec3, 4> boundary = {r.start.velocity, r.goal.velocity, r.start.acceleration,
-                                        r.goal.acceleration};
-  auto initial = Bspline::Parameterize(samples, boundary, dt);
-  Eigen::MatrixXd points = initial.controlPoints();
-  enforceBoundary(points, dt, r.start, r.goal);
-  return {std::move(reference), Bspline(std::move(points), 3, dt), dt};
+  const double duration = NativeDuration(r, c) * scale;
+  return SamplePolynomial(r, c, ReferenceTrajectory::MinimumJerk(r, duration),
+                          NativeInterval(r, c));
 }
 
 Seed SeedBuilder::buildReplan(const PlanningRequest& request, const PlanningConfig& config,
                               const Bspline* previous, double previous_time, bool force_polynomial,
                               bool random_polynomial) const {
+  validateRequest(request, config);
   if (force_polynomial || !previous) {
-    if (!random_polynomial) {
-      return build(request, config);
-    }
+    if (!random_polynomial) return build(request, config);
     PlanningRequest perturbed = request;
     const Vec3 direction = request.goal.position - request.start.position;
     Vec3 horizontal = direction.cross(Vec3::UnitZ());
-    if (horizontal.norm() < 1e-6) {
-      horizontal = direction.cross(Vec3::UnitX());
-    }
+    if (horizontal.norm() < 1e-6) horizontal = direction.cross(Vec3::UnitX());
     horizontal.normalize();
     const Vec3 vertical = direction.cross(horizontal).normalized();
     thread_local std::mt19937 generator(std::random_device{}());
@@ -212,65 +251,63 @@ Seed SeedBuilder::buildReplan(const PlanningRequest& request, const PlanningConf
     perturbed.reference_points = {(request.start.position + request.goal.position) / 2. +
                                   direction.norm() * (.8 * random(generator) * horizontal +
                                                       .4 * random(generator) * vertical)};
-    return build(perturbed, config);
+    const double time = NativeDuration(request, config);
+    return SamplePolynomial(request, config,
+        ReferenceTrajectory::MinimumJerk(perturbed, std::vector<double>{time / 2, time / 2}),
+        NativeInterval(request, config));
   }
 
-  // 将旧轨迹剩余段和到新局部目标的五次延伸段拼接，再按弧长重新采样。
-  auto seed = build(request, config);
+  const double dt = NativeInterval(request, config);
   previous_time = std::clamp(previous_time, 0., previous->duration());
   std::vector<Vec3> points;
   std::vector<double> arc;
   const auto append = [&](const Vec3& point) {
-    if (points.empty()) {
-      points.push_back(point);
-      arc.push_back(0);
-    } else {
-      const double distance = (point - points.back()).norm();
-      if (distance > 1e-9) {
-        arc.push_back(arc.back() + distance);
-        points.push_back(point);
+    arc.push_back(points.empty() ? 0 : arc.back() + (point - points.back()).norm());
+    points.push_back(point);
+    if (points.size() > 4096) throw std::length_error("old trajectory sampling limit");
+  };
+  double t;
+  for (t = previous_time; t < previous->duration() + 1e-3; t += dt)
+    append(previous->evaluate(t));
+  t -= dt;
+  if (points.empty()) return build(request, config);
+  const Vec3 end = previous->evaluate(t);
+  const double extension_time = 2 * (end - request.goal.position).norm() / config.max_velocity;
+  if (extension_time > dt) {
+    const auto continuation = PolynomialTraj::Quintic(
+        end, previous->derivative().evaluate(t), previous->derivative().derivative().evaluate(t),
+        request.goal.position, request.goal.velocity, Vec3::Zero(), extension_time);
+    for (t = dt; t < extension_time; t += dt) append(continuation.evaluate(t));
+  }
+  std::vector<Vec3> samples;
+  double spacing = config.control_point_spacing * 1.5;
+  do {
+    spacing /= 1.5;
+    samples.clear();
+    double length = 0;
+    std::size_t id = 0;
+    while (id + 1 < arc.size() && length <= arc.back()) {
+      if (length >= arc[id] && length < arc[id + 1]) {
+        const double u = (length - arc[id]) / (arc[id + 1] - arc[id]);
+        samples.push_back((1 - u) * points[id] + u * points[id + 1]);
+        length += spacing;
+        if (samples.size() + 3 > config.max_control_points)
+          return build(request, config);
+      } else {
+        ++id;
       }
     }
-  };
-  const int subdivisions = std::max(20, static_cast<int>(config.max_control_points) * 4);
-  for (int i = 0; i <= subdivisions; ++i) {
-    append(previous->evaluate(previous_time +
-                              (previous->duration() - previous_time) * i / subdivisions));
-  }
-  const Vec3 end = previous->evaluate(previous->duration());
-  const double extension_time = 2 * (end - request.goal.position).norm() / config.max_velocity;
-  if (extension_time > 1e-5) {
-    const auto continuation = PolynomialTraj::Quintic(
-        end, previous->derivative().evaluate(previous->duration()),
-        previous->derivative().derivative().evaluate(previous->duration()), request.goal.position,
-        request.goal.velocity, request.goal.acceleration, extension_time);
-    for (int i = 1; i <= subdivisions; ++i) {
-      append(continuation.evaluate(extension_time * i / subdivisions));
-    }
-  }
-  append(request.goal.position);
-  if (points.size() < 2) {
-    return seed;
-  }
-  const int spans = static_cast<int>(seed.spline.controlPoints().cols()) - 3;
-  std::vector<Vec3> samples;
-  std::size_t segment = 1;
-  for (int i = 0; i <= spans; ++i) {
-    const double length = arc.back() * i / spans;
-    while (segment + 1 < arc.size() && arc[segment] < length) {
-      ++segment;
-    }
-    const double u = (length - arc[segment - 1]) / (arc[segment] - arc[segment - 1]);
-    samples.push_back(points[segment - 1] + u * (points[segment] - points[segment - 1]));
-  }
-  auto spline = Bspline::Parameterize(samples,
-                                      {request.start.velocity, request.goal.velocity,
-                                       request.start.acceleration, request.goal.acceleration},
-                                      seed.interval);
-  Eigen::MatrixXd controls = spline.controlPoints();
-  enforceBoundary(controls, seed.interval, request.start, request.goal);
-  seed.spline = Bspline(std::move(controls), 3, seed.interval);
-  return seed;
+    samples.push_back(request.goal.position);
+    if (arc.empty() || arc.back() < 1e-12) return build(request, config);
+  } while (samples.size() < 7);
+  const std::array<Vec3, 4> boundary{previous->derivative().evaluate(previous_time),
+      request.goal.velocity, previous->derivative().derivative().evaluate(previous_time),
+      Vec3::Zero()};
+  auto spline = Bspline::Parameterize(samples, boundary, dt);
+  if (spline.duration() > config.max_duration)
+    throw std::length_error("old trajectory duration limit");
+  return {ReferenceTrajectory::MinimumJerk(request, NativeDuration(request, config)),
+          std::move(spline), dt, boundary};
 }
 
 }  // namespace ego_planner

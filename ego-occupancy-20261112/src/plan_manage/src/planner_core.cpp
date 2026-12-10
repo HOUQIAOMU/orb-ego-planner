@@ -105,7 +105,7 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
   try {
     validateRequest(request, config);
     auto time = Clock::now();
-    // 先生成满足运动边界的初值，再围绕它准备配置空间与局部搜索区域。
+    // 先生成原版最小二乘初值，再围绕它准备配置空间与局部搜索区域。
     const auto seed = initial_seed ? *initial_seed : SeedBuilder{}.build(request, config);
     result.timings.seed_ms = Elapsed(time);
     result.initial_spline = seed.spline;
@@ -221,7 +221,9 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
         }
         current = *optimized.spline;
         time = Clock::now();
-        result.validation = TrajectoryValidator{}.validate(view, current, request, config, budget);
+        // Native EGO checks dynamics once, then accepts a collision-free refine.
+        result.validation = TrajectoryValidator{}.validate(view, current, request, config, budget,
+                                                           time_adjustments == 0);
         result.timings.validation_ms += Elapsed(time);
         result.constraints = constraints;
         if (budget.status() != WorkStatus::Ready) {
@@ -235,22 +237,20 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
               "candidate verified on frozen snapshot; live use requires latest-map revalidation");
         }
         if (result.validation.status == ValidationStatus::DynamicsExceeded &&
-            time_adjustments < config.max_time_adjustments) {
+            time_adjustments == 0 && config.max_time_adjustments > 0) {
           ++time_adjustments;
           ++result.time_adjustments;
-          const double scale =
-              1.05 *
-              std::max({1.0, result.validation.speed_bound / config.max_velocity,
-                        std::sqrt(result.validation.acceleration_bound / config.max_acceleration)});
-          const double interval = uniformInterval(current) * scale;
-          if (current.duration() * scale > config.max_duration) {
+          const auto stretched = current.lengthenTime(result.validation.time_stretch_ratio);
+          const int segments = static_cast<int>(current.controlPoints().cols()) - 3;
+          const double interval = stretched.duration() / segments;
+          if (stretched.duration() > config.max_duration) {
             return reject(PlanStatus::ValidationFailure,
                           "required duration exceeds experiment limit");
           }
-          Eigen::MatrixXd points = current.controlPoints();
-          // 加时后重建运动边界，避免把实测v/a按1/r、1/r²悄悄缩小。
-          enforceBoundary(points, interval, request.start, request.goal);
-          current = Bspline(std::move(points), 3, interval);
+          std::vector<Vec3> samples;
+          for (double t = 0.; t <= stretched.duration() + 1e-4; t += interval)
+            samples.push_back(stretched.evaluate(t));
+          current = Bspline::Parameterize(samples, seed.boundary, interval);
           forced.clear();
           refine = true;
           continue;

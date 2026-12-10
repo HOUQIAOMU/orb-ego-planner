@@ -13,8 +13,9 @@ bool Finite(const BoundaryState& state) {
 
 void validateConfig(const PlanningConfig& c) {
   if (!c.half_extent.allFinite() || (c.half_extent.array() < 0).any() ||
-      !Positive(c.nominal_speed) || !Positive(c.max_velocity) || !Positive(c.max_acceleration) ||
-      c.nominal_speed > c.max_velocity || !Positive(c.control_point_spacing) ||
+      !Positive(c.max_velocity) || !Positive(c.max_acceleration) ||
+      !std::isfinite(c.feasibility_tolerance) || c.feasibility_tolerance < 0 ||
+      !Positive(c.control_point_spacing) ||
       !Positive(c.roi_margin) || !Positive(c.soft_clearance) || !Positive(c.smoothness_weight) ||
       !Positive(c.collision_weight) || !Positive(c.feasibility_weight) ||
       !Positive(c.fitness_weight) || !Positive(c.boundary_tolerance) ||
@@ -46,10 +47,6 @@ void validateRequest(const PlanningRequest& r, const PlanningConfig& c) {
   length += (r.goal.position - previous).norm();
   if (!std::isfinite(length) || length > 100.0)
     throw std::invalid_argument("reference length exceeds experiment limit");
-  if (r.start.velocity.norm() > c.max_velocity || r.goal.velocity.norm() > c.max_velocity ||
-      r.start.acceleration.norm() > c.max_acceleration ||
-      r.goal.acceleration.norm() > c.max_acceleration)
-    throw std::invalid_argument("requested boundary exceeds experiment dynamics");
   if (r.gate) {
     const auto& g = *r.gate;
     if (!g.center.allFinite() || !g.normal.allFinite() || !g.u.allFinite() || !g.v.allFinite() ||
