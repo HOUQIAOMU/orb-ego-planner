@@ -1,5 +1,7 @@
 # EGO 占据建图与无 ROS 规划
 
+2026-12-09 动态规划更新：按原版 EGO 顺序先尝试碰撞重规划，失败后按 `emergency_time_s`（默认 1 s）选择急停或继续重规划。急停发布实测位置的六点悬停参考，实测速度低于 0.1 m/s 后重新规划；CSV 持续输出。取消旧的切换提前量、求解余量、安全证书和地图年龄急停。窗口继续显示活动轨迹。详见 [碰撞与急停说明](docs/task4-safety.md)。
+
 ## 重新编译项目（板端）
 
 修改代码或 CMake 配置后，在开发板终端执行。以下命令沿用现有构建选项，并增量编译整个工程：
@@ -63,6 +65,7 @@ bash scripts/run_ego_planner_validation.sh
 此入口默认加载 `config/odometry-front-camera.yaml`、`config/planning.yaml` 和
 `config/replanning-example.yaml`，地图和里程计就绪后自动提交动态规划任务。
 目标点、局部视距和重规划距离在 `config/replanning-example.yaml` 中调整。
+
 
 ```bash
 # 手持实验：8 Hz 建图、关闭图像录制、运行 60 秒；保留窗口和轨迹输出。

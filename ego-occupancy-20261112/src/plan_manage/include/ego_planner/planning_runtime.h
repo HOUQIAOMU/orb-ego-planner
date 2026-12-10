@@ -56,6 +56,7 @@ struct RuntimeCandidate {
   ego_occupancy::Metadata validated_on;
   ValidationReport latest_validation;
   bool odometry_start = false;
+  bool emergency_hover = false;
   double reference_yaw_rad = 0;
   std::uint64_t parent_trajectory_id = 0;
   double switch_at_s = 0;
@@ -94,6 +95,8 @@ struct RuntimeView {
   bool safety_replan = false;
   double solve_switch_at_s = 0;
   int solve_budget_ms = 0;
+  double solve_boundary_run_s = 0;
+  double collision_remaining_at_check_s = -1;
   BoundaryState solve_start;
   std::shared_ptr<const RuntimeTrajectory> active_trajectory;
   std::shared_ptr<const RuntimeTrajectory> pending_trajectory;
@@ -117,6 +120,7 @@ struct RuntimeView {
 
 // 在停止入口冻结上下文；历史图可能超龄/失效，不能作为执行许可。
 struct EmergencyStopDiagnostic {
+  std::uint64_t episode = 1;
   std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot;
   ego_occupancy::ReaderStatus reader_status;
   bool snapshot_usable = false;

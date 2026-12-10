@@ -73,9 +73,10 @@ std::string SaveMapDiagnostic(const RuntimeEvent& event, const std::filesystem::
   if (!emergency && (!snapshot || !candidate)) {
     throw std::logic_error("target failure missing snapshot/candidate");
   }
-  const std::string name = emergency ? "emergency-stop"
-                                     : "target-selection-failure-" +
-                                           std::to_string(candidate->candidate_id);
+  const std::string name =
+      emergency ? (emergency->episode == 1 ? "emergency-stop"
+                                           : "emergency-stop-" + std::to_string(emergency->episode))
+                : "target-selection-failure-" + std::to_string(candidate->candidate_id);
   const auto directory = root / name;
   if (!std::filesystem::create_directory(directory)) {
     throw std::runtime_error("refusing diagnostic artifact overwrite");
@@ -177,8 +178,8 @@ std::string SaveMapDiagnostic(const RuntimeEvent& event, const std::filesystem::
     }
     if (emergency && event.view.active_trajectory) {
       const auto& trajectory = event.view.active_trajectory->trajectory;
-      const double relative = std::clamp(event.t_run_s - trajectory.startRunSeconds(), 0.,
-                                         trajectory.duration());
+      const double relative =
+          std::clamp(event.t_run_s - trajectory.startRunSeconds(), 0., trajectory.duration());
       query("reference_at_stop", trajectory.sample(relative).position);
     }
   }
@@ -247,14 +248,16 @@ OnlinePlanningSession::OnlinePlanningSession(ego_occupancy::MapReader reader, Pl
     }
   };
   if (mission) {
-    // YAML 中的视距、距离阈值和静止启动声明现在直接驱动动态调度。
+    // YAML 提供目标、视距和 FSM 阈值，手动启动接口保持不变。
     active_writer_ = std::make_unique<ActiveTrajectoryWriter>(directory_, mission->frame_id);
     ReplanParameters parameters{mission->planning_horizon_m, mission->replan_distance_m,
-                                mission->no_replan_distance_m, mission->start_from_rest};
+                                mission->no_replan_distance_m};
+    ReplanRuntimeOptions runtime_options;
+    runtime_options.emergency_time_s = mission->emergency_time_s;
     replan_runtime_ = std::make_unique<EGOReplanFSM>(
         std::move(reader), config_,
         MissionStart{mission->goal_m, mission->frame_id, mission->yaw_rad}, parameters,
-        ReplanRuntimeOptions{}, sink);
+        runtime_options, sink);
   } else {
     // 保留显式触发的几何/里程计预览，正式任务不经过旧静态运行时。
     runtime_ =
@@ -379,7 +382,7 @@ void OnlinePlanningSession::recordEvent(const RuntimeEvent& e) {
   const bool has_diagnostic = e.target_failure_snapshot || e.emergency_stop_diagnostic;
   const std::string failure_snapshot_path =
       has_diagnostic ? SaveMapDiagnostic(e, directory_, config_) : std::string{};
-  if (e.kind == "StopRequested" && active_writer_ && v.active_trajectory) {
+  if (e.kind == "RuntimeStopped" && active_writer_ && v.active_trajectory) {
     active_writer_->stop(e.t_run_s, v.reason);
   }
   events_ << std::setprecision(17) << "{\"steady_ns\":"
@@ -398,7 +401,12 @@ void OnlinePlanningSession::recordEvent(const RuntimeEvent& e) {
     events_ << ",\"failure_snapshot\":" << Json(failure_snapshot_path);
   }
   if (e.emergency_stop_diagnostic) {
-    events_ << ",\"emergency_diagnostic\":" << Json("emergency-stop/diagnostics.json");
+    events_ << ",\"emergency_diagnostic\":"
+            << Json((e.emergency_stop_diagnostic->episode == 1
+                         ? "emergency-stop"
+                         : "emergency-stop-" +
+                               std::to_string(e.emergency_stop_diagnostic->episode)) +
+                    std::string("/diagnostics.json"));
   }
   events_ << ",\"request_id\":" << v.request_id << ",\"solves\":" << v.solve_count
           << ",\"revalidations\":" << v.revalidation_count
@@ -415,6 +423,8 @@ void OnlinePlanningSession::recordEvent(const RuntimeEvent& e) {
             << ",\"switch_at\":" << active.trajectory.startRunSeconds();
   }
   events_ << ",\"safety_replan\":" << (v.safety_replan ? "true" : "false")
+          << ",\"solve_boundary_run_s\":" << v.solve_boundary_run_s
+          << ",\"collision_remaining_at_check_s\":" << v.collision_remaining_at_check_s
           << ",\"solve_switch_at\":" << v.solve_switch_at_s
           << ",\"solve_budget_ms\":" << v.solve_budget_ms << ",\"solve_start_p\":["
           << v.solve_start.position.x() << ',' << v.solve_start.position.y() << ','

@@ -20,6 +20,8 @@ class TimedTrajectory {
                   double start_run_s, double yaw_rad);
   // 参数为段内秒数；时域外抛出异常，jerk 内部节点取右侧、末端取左侧。
   TrajectorySample sample(double t_rel_s) const;
+  // traj_server 式绝对时刻输出：到期后保持末端位置，导数归零。
+  TrajectorySample sampleReference(double t_run_s) const;
   // 在工作线程解析检查所有线性加速度 span，拒绝全时域内的姿态退化。
   void validateAttitude() const;
 

@@ -155,8 +155,7 @@ int main() {
       }
       CHECK(predicate());
     };
-    waitFor(
-        [&] { return automatic.layer().reason.find("map invalid/stale") != std::string::npos; });
+    waitFor([&] { return automatic.layer().reason.find("odometry") != std::string::npos; });
     auto mission_pose = moving.pose;
     mission_pose.T_world_camera[14] = .35f;
     automatic.update(mission_pose, 32, Clock::now(), false);
@@ -202,24 +201,24 @@ int main() {
     automatic.clear();
     automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
     automatic.stop();
+
     std::ifstream mission_events(std::filesystem::path(mission_root) / "events.jsonl");
     const std::string mission_log((std::istreambuf_iterator<char>(mission_events)), {});
     const auto submitted = mission_log.find("\"kind\":\"MissionSubmitted\"");
     CHECK(submitted != std::string::npos);
     CHECK(mission_log.find("\"kind\":\"MissionSubmitted\"", submitted + 1) == std::string::npos);
-    CHECK(mission_log.find("\"voxel_state\":\"Unknown\"") != std::string::npos);
-    CHECK(mission_log.find("\"point_free\":true") != std::string::npos);
     CHECK(mission_log.find("\"kind\":\"Accepted\"") != std::string::npos);
     CHECK(mission_log.find("\"kind\":\"TrajectoryActivated\"") != std::string::npos);
-    CHECK(mission_log.find("\"kind\":\"StopRequested\"") != std::string::npos);
+    CHECK(mission_log.find("\"kind\":\"RuntimeStopped\"") != std::string::npos);
     std::ifstream attitude(std::filesystem::path(mission_root) /
                            "request-1-candidate-1/attitude-reference.json");
     const std::string attitude_log((std::istreambuf_iterator<char>(attitude)), {});
     CHECK(attitude_log.find("\"yaw_rad\":0.2") != std::string::npos);
     // 局部目标筛选失败必须保存当次版本，而不是日志落盘时的新地图。
     const char* retained_failure = std::getenv("EGO_TARGET_FAILURE_ARTIFACT_DIR");
-    const auto failure_root = retained_failure ? std::filesystem::path(retained_failure)
-                                               : std::filesystem::path(root.string() + "-target-failure");
+    const auto failure_root = retained_failure
+                                  ? std::filesystem::path(retained_failure)
+                                  : std::filesystem::path(root.string() + "-target-failure");
     ego_occupancy::Config failure_mc = mc;
     failure_mc.max_age_sec = 10;
     failure_mc.inflation = Vec3::Constant(.1);
@@ -242,7 +241,7 @@ int main() {
     failure_mission.goal_m = blocked_goal;
     failure_mission.planning_horizon_m = .02;  // 小于一格，确定触发无前进量的选点失败。
     app::OnlinePlanningSession failing(failure_map.reader(), cfg, failure_root, .5, .9, true,
-                                      failure_mission);
+                                       failure_mission);
     auto failure_pose = mission_pose;
     failure_pose.T_world_camera[12] = .05f;
     failure_pose.T_world_camera[13] = .05f;

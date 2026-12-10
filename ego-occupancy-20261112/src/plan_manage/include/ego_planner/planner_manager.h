@@ -16,6 +16,9 @@ class EGOPlannerManager {
   LocalPlanResult reboundReplan(std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot,
                                 const GlobalTrajData& global, const BoundaryState& start,
                                 const ReplanParameters& parameters, const PlanningConfig& config,
-                                WorkBudget budget) const;
+                                WorkBudget budget, bool force_polynomial = true,
+                                bool random_polynomial = false, const Bspline* previous = nullptr,
+                                double previous_time = 0) const;
+  Bspline EmergencyStop(const Vec3& position) const;
 };
 }  // namespace ego_planner

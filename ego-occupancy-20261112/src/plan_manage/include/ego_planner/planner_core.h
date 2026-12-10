@@ -66,7 +66,7 @@ class PlannerCore {
  public:
   /// 同步、可取消、无跨任务状态。结果不持有snapshot或PlanningMapView。
   PlanResult plan(std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot,
-                  const PlanningRequest& request, const PlanningConfig& config,
-                  WorkBudget budget) const;
+                  const PlanningRequest& request, const PlanningConfig& config, WorkBudget budget,
+                  const Seed* initial_seed = nullptr) const;
 };
 }  // namespace ego_planner

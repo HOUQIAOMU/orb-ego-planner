@@ -11,7 +11,10 @@ class ReferenceTrajectory {
   static ReferenceTrajectory MinimumJerk(const PlanningRequest& request, double duration);
   Vec3 evaluate(double time, int derivative_order = 0) const;
   double duration() const;
-  const std::vector<PolynomialTraj>& segments() const { return segments_; }
+
+  const std::vector<PolynomialTraj>& segments() const {
+    return segments_;
+  }
 
  private:
   std::vector<PolynomialTraj> segments_;
@@ -30,6 +33,10 @@ double uniformInterval(const Bspline& spline);
 
 class SeedBuilder {
  public:
+  // 原版三类初值：旧轨迹后缀拼接、普通多项式、随机中间点多项式。
+  Seed buildReplan(const PlanningRequest& request, const PlanningConfig& config,
+                   const Bspline* previous, double previous_time, bool force_polynomial,
+                   bool random_polynomial) const;
   Seed build(const PlanningRequest& request, const PlanningConfig& config,
              double duration_scale = 1.0) const;
 };

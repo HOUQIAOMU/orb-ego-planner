@@ -232,11 +232,7 @@ void ActiveTrajectoryWriter::write(double t_run_s) {
   if (stopped_ || !active_ || !std::isfinite(t_run_s) || (last_run_s_ && t_run_s <= *last_run_s_)) {
     throw std::logic_error("invalid sample time or inactive trajectory stream");
   }
-  // 调度器公布的精确末端先还原为 duration，避免减法舍入把合法端点推出时域。
-  const double relative = t_run_s == active_->startRunSeconds() + active_->duration()
-                              ? active_->duration()
-                              : t_run_s - active_->startRunSeconds();
-  SampleRow(samples_, active_->sample(relative));
+  SampleRow(samples_, active_->sampleReference(t_run_s));
   samples_.flush();
   last_run_s_ = t_run_s;
 }
@@ -320,6 +316,8 @@ MissionConfig loadMissionConfig(const std::filesystem::path& path) {
       mission.replan_distance_m = parseFiniteNumber(value);
     } else if (key == "no_replan_distance_m") {
       mission.no_replan_distance_m = parseFiniteNumber(value);
+    } else if (key == "emergency_time_s") {
+      mission.emergency_time_s = parseFiniteNumber(value);
     } else if (key == "yaw_rad") {
       mission.yaw_rad = parseFiniteNumber(value);
     } else if (key == "start_from_rest" && (value == "true" || value == "false")) {
@@ -328,8 +326,8 @@ MissionConfig loadMissionConfig(const std::filesystem::path& path) {
       throw std::invalid_argument("unknown mission key/value: " + key);
     }
   }
-  if (mission.planning_horizon_m <= 0 || mission.replan_distance_m <= 0 ||
-      mission.no_replan_distance_m <= 0 ||
+  if (mission.emergency_time_s <= 0 || mission.planning_horizon_m <= 0 ||
+      mission.replan_distance_m <= 0 || mission.no_replan_distance_m <= 0 ||
       mission.replan_distance_m >= mission.planning_horizon_m) {
     throw std::invalid_argument(
         "mission distances must be positive and replan_distance_m must be below planning_horizon_m");

@@ -91,4 +91,24 @@ TrajectorySample TimedTrajectory::sample(double t) const {
   }
   return out;
 }
+
+TrajectorySample TimedTrajectory::sampleReference(double run) const {
+  if (!std::isfinite(run) || run < start_run_s_) {
+    throw std::out_of_range("reference sample precedes publication");
+  }
+  const double relative = run - start_run_s_;
+  auto out = sample(std::min(relative, duration()));
+  out.t_run_s = run;
+  out.t_rel_s = relative;
+  if (relative >= duration()) {
+    out.velocity.setZero();
+    out.acceleration.setZero();
+    out.jerk.setZero();
+    out.orientation = Eigen::Quaterniond(Eigen::AngleAxisd(yaw_rad_, Vec3::UnitZ()));
+    if (out.orientation.w() < 0) {
+      out.orientation.coeffs() *= -1;
+    }
+  }
+  return out;
+}
 }  // namespace ego_planner

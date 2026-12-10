@@ -141,7 +141,8 @@ LocalTarget EGOPlannerManager::getLocalTarget(
 LocalPlanResult EGOPlannerManager::reboundReplan(
     std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot, const GlobalTrajData& global,
     const BoundaryState& start, const ReplanParameters& parameters, const PlanningConfig& config,
-    WorkBudget budget) const {
+    WorkBudget budget, bool force_polynomial, bool random_polynomial, const Bspline* previous,
+    double previous_time) const {
   LocalPlanResult result;
   result.request.start = start;
   if (snapshot) {
@@ -171,17 +172,29 @@ LocalPlanResult EGOPlannerManager::reboundReplan(
       }
     }
   }
-  result.plan = PlannerCore{}.plan(snapshot, result.request, config, budget);
+  const auto plan = [&]() {
+    const auto seed = SeedBuilder{}.buildReplan(result.request, config, previous, previous_time,
+                                                force_polynomial, random_polynomial);
+    return PlannerCore{}.plan(snapshot, result.request, config, budget, &seed);
+  };
+  result.plan = plan();
   const bool retry = result.plan.validation.status == ValidationStatus::DynamicsExceeded ||
                      result.plan.validation.status == ValidationStatus::Collision ||
                      result.plan.status == PlanStatus::ConstraintFailure;
-  // 同一预算内至多一次降低末速；起点 p/v/a 永不截断，连续性仍由完整验收证明。
+  // 保留后端的末速可达性回退；每次都按新的边界重新生成初值。
   if (retry && result.plan.status != PlanStatus::Success &&
       !result.request.goal.velocity.isZero() && budget.status() == WorkStatus::Ready) {
     result.request.goal.velocity.setZero();
     result.reduced_terminal_velocity = true;
-    result.plan = PlannerCore{}.plan(snapshot, result.request, config, budget);
+    result.plan = plan();
   }
   return result;
+}
+
+// 原版六个重合控制点：零速悬停参考，允许切换时出现导数跳变。
+Bspline EGOPlannerManager::EmergencyStop(const Vec3& position) const {
+  Eigen::MatrixXd controls(3, 6);
+  controls.colwise() = position;
+  return Bspline(std::move(controls), 3, 1.0);
 }
 }  // namespace ego_planner

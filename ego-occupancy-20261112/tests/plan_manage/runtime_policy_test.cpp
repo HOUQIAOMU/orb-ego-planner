@@ -8,38 +8,52 @@
 #include "test_support.h"
 using namespace ego_planner;
 namespace occ = ego_occupancy;
+
 namespace {
 std::atomic<int> mode{0};
 std::atomic<bool> solving{false}, release_solve{false};
-}
+}  // namespace
+
 namespace ego_planner {
-const char* toString(PlanStatus s) { return s == PlanStatus::Timeout ? "Timeout" : "InjectedPlan"; }
+const char* toString(PlanStatus s) {
+  return s == PlanStatus::Timeout ? "Timeout" : "InjectedPlan";
+}
+
 const char* toString(ValidationStatus s) {
   return s == ValidationStatus::Timeout      ? "Timeout"
          : s == ValidationStatus::Unverified ? "Unverified"
                                              : "InjectedValidation";
 }
+
 PlanResult PlannerCore::plan(std::shared_ptr<const occ::MapSnapshot> map, const PlanningRequest&,
-                             const PlanningConfig&, WorkBudget) const {
-  if (mode == 5) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                             const PlanningConfig&, WorkBudget, const Seed*) const {
+  if (mode == 5) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
   if (mode == 6) {
     solving = true;
     const auto deadline = Clock::now() + std::chrono::seconds(2);
-    while (!release_solve && Clock::now() < deadline)
+    while (!release_solve && Clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   }
   PlanResult r;
   r.status = PlanStatus::Success;
   r.planned_on = map->metadata();
   Eigen::MatrixXd cp(3, 8);
-  for (int i = 0; i < 8; ++i) cp.col(i) = Vec3(-.4 + .6 * i / 7., .05, .05);
+  for (int i = 0; i < 8; ++i) {
+    cp.col(i) = Vec3(-.4 + .6 * i / 7., .05, .05);
+  }
   r.trajectory = Bspline(cp, 3, .3);
   return r;
 }
+
 ValidationReport TrajectoryValidator::validate(const PlanningMapView&, const Bspline&,
                                                const PlanningRequest&, const PlanningConfig&,
                                                WorkBudget) const {
-  if (mode == 4) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  if (mode == 4) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
   ValidationReport r;
   r.status = mode == 1   ? ValidationStatus::Timeout
              : mode == 2 ? ValidationStatus::Unverified
@@ -47,9 +61,12 @@ ValidationReport TrajectoryValidator::validate(const PlanningMapView&, const Bsp
   return r;
 }
 }  // namespace ego_planner
+
 int main(int argc, char** argv) {
   try {
-    if (argc != 2) throw std::runtime_error("mode required");
+    if (argc != 2) {
+      throw std::runtime_error("mode required");
+    }
     mode = std::stoi(argv[1]);
     occ::Config c;
     c.size = {2, 2, 2};
@@ -98,8 +115,9 @@ int main(int argc, char** argv) {
       rt.updateState(state);
       CHECK(rt.submitFromOdometry(q));
       const auto deadline = Clock::now() + std::chrono::seconds(1);
-      while (!solving && Clock::now() < deadline)
+      while (!solving && Clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
       CHECK(solving);
       state.valid = false;
       odom.pose_valid = odom.velocity_valid = false;
@@ -107,8 +125,9 @@ int main(int argc, char** argv) {
       rt.updateState(state);
       release_solve = true;
       const auto discard_deadline = Clock::now() + std::chrono::seconds(1);
-      while (!rt.view().discarded_count && Clock::now() < discard_deadline)
+      while (!rt.view().discarded_count && Clock::now() < discard_deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
       const auto cancelled = rt.view();
       CHECK(cancelled.discarded_count == 1 && !cancelled.has_task && !cancelled.candidate);
       CHECK(!rt.submitFromOdometry(q));
@@ -139,7 +158,9 @@ int main(int argc, char** argv) {
       CHECK(!rt.submit(q));
     } else {
       CHECK(v.validity != TrajectoryValidity::Ready);
-      if (mode == 5) CHECK(!v.candidate);
+      if (mode == 5) {
+        CHECK(!v.candidate);
+      }
     }
     rt.stop();
     std::cout << "PASS injected scheduling boundary\n";

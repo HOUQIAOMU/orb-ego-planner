@@ -15,7 +15,6 @@ struct ReplanParameters {
   double planning_horizon_m = 1.5;
   double replan_distance_m = .5;
   double no_replan_distance_m = .75;
-  bool start_from_rest = false;
 };
 
 struct LocalTarget {

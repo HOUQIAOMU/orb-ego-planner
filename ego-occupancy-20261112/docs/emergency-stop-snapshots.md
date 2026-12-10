@@ -1,6 +1,8 @@
 # 紧急停止地图诊断
 
-动态规划在统一 StopLocked 出口进入 EMERGENCY_STOP 时，保存本次停止可取得的最后一张地图及上下文。碰撞、地图超龄/失效、里程计异常、LocalTrajectoryExhausted、VerifiedSuffixExhausted 等停止原因都覆盖，无需修改 YAML。
+动态规划进入 EMERGENCY_STOP 时保存冻结地图和上下文。当前控制流仅在碰撞重规划失败且碰撞时间小于 emergency_time_s 时进入急停；地图年龄、VerifiedSuffixExhausted、LocalTrajectoryExhausted 已不再触发急停。
+
+同一轮首次目录为 emergency-stop，后续依次为 emergency-stop-2、emergency-stop-3，不覆盖。急停后仍输出悬停参考，实测低速后自动恢复，CSV 不关闭。
 
 输出位置：
 
@@ -11,14 +13,14 @@
 文件内容：
 
 - map.egovox：停止入口冻结的最后历史地图，包含原始体素状态和膨胀层。地图超龄或失效也尝试保存。
-- diagnostics.json：停止原因、FSM 状态、候选编号、地图版本、地图年龄、snapshot_usable_at_stop、reader_status、里程计/相机位置、目标与规划起点查询、安全证书和活动轨迹时间。
+- diagnostics.json：停止原因、FSM 状态、候选编号、地图版本、地图年龄、snapshot_usable_at_stop、reader_status、里程计/相机位置、目标与规划起点查询、活动轨迹时间（旧安全证书不再参与动态决策）。
 - last-candidate/：最后一次已完成候选的规划报告、验证结果、约束、初始样条及可取得的轨迹。
 - active-trajectory/：停止时的活动轨迹及完整参考采样，包含时间、位置、速度、加速度、姿态和 jerk。完整参考采样不等于实际已执行的数据；实际输出仍看本轮 planning/active_trajectory.csv。
 - artifact-complete.json：所有诊断文件写完后才生成的完成标记。
 
 终端打印 PLANNING_DIAGNOSTIC emergency_stop=...；StopRequested 事件中 emergency_diagnostic 指向诊断 JSON，有地图时 failure_snapshot 指向 map.egovox。
 
-正常到达目标或 clear() 清除任务进入 WAIT_TARGET，不生成紧急停止诊断。关闭仍在运行的任务会按原有逻辑产生 RuntimeStopped/EMERGENCY_STOP，因此也会保存。
+正常到达目标或 clear() 清除任务进入 WAIT_TARGET，不生成紧急停止诊断。程序退出仅产生 RuntimeStopped，不伪造急停，也不额外保存急停快照。
 
 地图来自 latestForDisplay()，不会因 acquire() 拒绝超龄地图而漏存；它在停止入口冻结，日志线程不重新获取后续版本。磁盘写入在输出线程执行。
 

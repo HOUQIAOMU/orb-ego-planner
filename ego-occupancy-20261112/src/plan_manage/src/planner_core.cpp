@@ -80,7 +80,7 @@ Roi MakeRoi(const ego_occupancy::MapSnapshot& map, const Bspline& seed,
 // 在一份固定快照和共享预算中完成初值、碰撞代理、优化、重定时与最终验收。
 PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> snapshot,
                              const PlanningRequest& request, const PlanningConfig& config,
-                             WorkBudget budget) const {
+                             WorkBudget budget, const Seed* initial_seed) const {
   const auto began = Clock::now();
   PlanResult result;
   auto finish = [&](PlanStatus status, const std::string& reason) {
@@ -106,7 +106,7 @@ PlanResult PlannerCore::plan(std::shared_ptr<const ego_occupancy::MapSnapshot> s
     validateRequest(request, config);
     auto time = Clock::now();
     // 先生成满足运动边界的初值，再围绕它准备配置空间与局部搜索区域。
-    const auto seed = SeedBuilder{}.build(request, config);
+    const auto seed = initial_seed ? *initial_seed : SeedBuilder{}.build(request, config);
     result.timings.seed_ms = Elapsed(time);
     result.initial_spline = seed.spline;
     result.reference = seed.reference;

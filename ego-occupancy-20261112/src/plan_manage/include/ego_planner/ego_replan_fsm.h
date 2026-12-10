@@ -9,15 +9,11 @@ enum class FSMExecState { INIT, WAIT_TARGET, GEN_NEW_TRAJ, REPLAN_TRAJ, EXEC_TRA
 const char* toString(FSMExecState state);
 
 struct ReplanRuntimeOptions {
-  RuntimeOptions planning;
-  double switch_lead_s = .5;
-  double map_validation_timeout_s = .5;
-  double safety_margin_s = .05;    // 旧轨迹连续证书末端前停止/切换的余量。
-  double delivery_margin_s = .03;  // 求解、复核完成后留给快线程交付的余量。
-  int minimum_replan_budget_ms = 20;
+  double emergency_time_s = 1.0;  // 与原版 emergency_time 对齐，单位秒。
+  bool auto_start = true;
 };
 
-// ROS timer/subscriber/publisher 分别由快线程、updateState 和有界输出队列替代。
+// ROS 单线程回调由串行规划线程替代；独立采样线程替代 traj_server。
 // 本阶段虚拟执行参考轨迹，不向飞控发送命令。
 class EGOReplanFSM {
  public:
@@ -32,6 +28,8 @@ class EGOReplanFSM {
   EGOReplanFSM(const EGOReplanFSM&) = delete;
   EGOReplanFSM& operator=(const EGOReplanFSM&) = delete;
   void updateState(const RuntimeState& state);
+  // 仅放行尚未启动的手动任务；急停恢复由 FSM 自动处理。
+  bool trigger();
   void clear();
   RuntimeView view() const;
   std::string error() const;

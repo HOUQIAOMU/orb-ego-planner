@@ -17,7 +17,8 @@ struct MissionConfig {
   double replan_distance_m = 0.5;
   double no_replan_distance_m = 0.75;
   std::optional<double> yaw_rad;
-  bool start_from_rest = false;
+  bool start_from_rest = false;  // 兼容旧 YAML；动态 FSM 始终使用实测速度。
+  double emergency_time_s = 1.0;
 };
 
 /// 读取明确限定的平面YAML子集：key: scalar 或 key: [x,y,z]；未知/重复键拒绝。
@@ -25,8 +26,8 @@ PlanningConfig loadPlanningConfig(const std::filesystem::path& path);
 MissionConfig loadMissionConfig(const std::filesystem::path& path);
 PlanningRequest loadPlanningRequest(const std::filesystem::path& path);
 double parseFiniteNumber(const std::string& text);
-void saveSampledTrajectory(const std::filesystem::path& directory, const TimedTrajectory& trajectory,
-                           const std::string& frame_id);
+void saveSampledTrajectory(const std::filesystem::path& directory,
+                           const TimedTrajectory& trajectory, const std::string& frame_id);
 
 // Called by the execution scheduler. A stopped stream cannot accept further samples or activations.
 class ActiveTrajectoryWriter {
@@ -42,6 +43,7 @@ class ActiveTrajectoryWriter {
   std::optional<double> last_run_s_;
   bool stopped_ = false;
 };
+
 void savePlanningResult(const std::filesystem::path& directory, const PlanResult& result,
                         const PlanningRequest& request, const PlanningConfig& config,
                         const std::string& mode = "OfflineFrozenSnapshot");
