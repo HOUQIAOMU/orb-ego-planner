@@ -515,8 +515,9 @@ UpdateResult OccupancyMapper::integrate(const RayObservation& observation, TimeP
     return result;
   }
 
-  if (now < observation.received ||
-      std::chrono::duration<double>(now - observation.received).count() > impl.config.max_age_sec) {
+  const auto ready_at = observation.matched_at.value_or(observation.received);
+  if (ready_at < observation.received || now < ready_at ||
+      std::chrono::duration<double>(now - ready_at).count() > impl.config.max_age_sec) {
     result.reason = "stale/future observation";
     return result;
   }

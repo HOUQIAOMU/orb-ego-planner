@@ -1,5 +1,7 @@
 #include <ego_odometry/odometry.h>
 
+#include "orb_odometry.h"
+
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -32,6 +34,42 @@ PoseObservation Observation(double capture_sec, const Vector3d& position,
   observation.T_W_C.translation() = position;
   observation.valid = true;
   return observation;
+}
+
+void StoresBodyStateWithoutEstimatingVelocity() {
+  ego_odometry::Odometry odometry;
+  ego_odometry::OdometryState sample, result;
+  CHECK(!odometry.getLatestState(result));
+
+  sample.capture_sec = 1.0;
+  sample.pose_valid = true;
+  sample.position_w_m = Vector3d(1, 2, 3);
+  odometry.update(sample);
+  CHECK(odometry.getStateAt(1.0, result));
+  CHECK(result.pose_valid && !result.velocity_valid);
+
+  sample.capture_sec = 1.1;
+  sample.velocity_valid = true;
+  sample.velocity_w_mps = Vector3d(0.5, 0, 0);
+  odometry.update(sample);
+  CHECK(odometry.getStateAt(1.0, result));
+  CHECK(!odometry.getStateAt(1.05, result));  // 相邻两帧间隔 100 ms，拒绝插值。
+  CHECK(odometry.getLatestState(result));
+  CHECK(result.velocity_valid && result.velocity_w_mps == sample.velocity_w_mps);
+  sample.capture_sec = 1.14;
+  sample.position_w_m.x() = 3;
+  sample.orientation_w_body = Eigen::AngleAxisd(std::acos(-1.0), Vector3d::UnitZ());
+  odometry.update(sample);
+  CHECK(odometry.getStateAt(1.12, result));
+  CHECK(std::abs(result.position_w_m.x() - 2) < 1e-10);
+  CHECK((result.orientation_w_body * Vector3d::UnitX()).isApprox(Vector3d::UnitY(), 1e-10));
+  for (int i = 0; i < 100; ++i) {
+    sample.capture_sec = 2 + i * .01;
+    odometry.update(sample);
+  }
+  CHECK(!odometry.getStateAt(1.14, result) && odometry.getStateAt(2, result));
+  odometry.reset();
+  CHECK(!odometry.getLatestState(result));
 }
 
 void UsesCaptureIntervalsAndFilterTimeConstant() {
@@ -160,6 +198,7 @@ void RejectsInvalidConfigurationAndPose() {
 
 int main() {
   try {
+    StoresBodyStateWithoutEstimatingVelocity();
     UsesCaptureIntervalsAndFilterTimeConstant();
     EstimatesMotionAtTheBodyOrigin();
     DiscardsSameSourceJumpBeforeFiltering();

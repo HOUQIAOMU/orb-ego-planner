@@ -11,6 +11,6 @@
 
 首次规划及急停恢复使用最近已处理里程计 p/v，a=0；普通及碰撞重规划从旧参考当前时刻取 p/v/a。新轨迹求解成功后立即发布，以发布时刻为起点，切换误差只记录。
 
-任务配置：`config/replanning-example.yaml` 的 `goal_m` 在 `slam_local` 世界系；保留现有视距和距离阈值，`emergency_time_s` 默认 1 s。旧 `start_from_rest` 键只兼容解析，不再截断实测速度。任务初始化后自动规划；任务清除或段结束后进入 WAIT_TARGET。急停由 FSM 在低速时自动恢复，无需按键。
+任务配置：`config/replanning-example.yaml` 的 `goal_m` 在 `slam_local` 世界系；保留现有视距和距离阈值，`emergency_time_s` 默认 1 s。旧 `start_from_rest` 键只兼容解析，不再截断实测速度。`--hand` 仍需按 p 放行，放行前保持 INIT；任务清除或段结束后进入 WAIT_TARGET，按 p 不重开。急停由 FSM 在低速时自动恢复，无需按键。
 
 窗口继续显示实际发布的活动曲线；输出 `planning/active_trajectory.csv` 和 `planning/events.jsonl`。具体碰撞与急停行为见 [task4-safety.md](task4-safety.md)。原 `PlanningRuntime` 仅供旧的显式预览入口，动态任务不经过它。

@@ -13,7 +13,7 @@ CurrentFrameBuffer::CurrentFrameBuffer(const CameraModel& camera)
 }
 
 void CurrentFrameBuffer::publish(const cv::Mat& bgr,
-                                 const ego_pose_bridge::Record& pose,
+                                 const CameraPose& pose,
                                  std::uint64_t capture_index,
                                  TimePoint received,
                                  bool verified) {
@@ -49,17 +49,16 @@ std::optional<Eigen::Isometry3d> cameraPoseForMap(const CurrentFrame& frame,
                                                   double max_age_sec) {
   const auto& record = frame.pose;
   const double age = std::chrono::duration<double>(now - frame.received).count();
-  const SourceStamp source{record.session, record.map_token, record.revision};
+  const auto& source = record.source;
 
-  if (!frame.pose_verified || !record.captured || !ego_pose_bridge::IsCurrent(record) ||
+  if (!frame.pose_verified || !record.isCurrent() ||
       !status.accepting || !status.valid || status.epoch != map.metadata().epoch ||
       source != map.metadata().source || !std::isfinite(max_age_sec) || max_age_sec <= 0 ||
       age < 0 || age > max_age_sec) {
     return std::nullopt;
   }
 
-  Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
-  pose.matrix() = Eigen::Map<const Eigen::Matrix4f>(record.T_world_camera.data()).cast<double>();
+  const auto& pose = record.T_world_camera;
   if (!pose.matrix().allFinite() ||
       !pose.matrix().row(3).isApprox(Eigen::RowVector4d(0, 0, 0, 1), 0.001) ||
       !(pose.linear().transpose() * pose.linear())

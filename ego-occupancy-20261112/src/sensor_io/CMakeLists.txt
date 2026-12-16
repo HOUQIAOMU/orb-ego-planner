@@ -1,8 +1,12 @@
 # 模块仅声明自身源码和依赖；公共头文件命名空间保持兼容。
-add_library(ego_occupancy_rgbd STATIC src/depth.cpp src/worker.cpp src/current_frame.cpp)
+add_library(ego_occupancy_rgbd STATIC src/depth.cpp src/worker.cpp)
 target_include_directories(ego_occupancy_rgbd PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ego_occupancy_rgbd PUBLIC ego_occupancy ego_pose_bridge ${OpenCV_LIBS})
-ego_warnings(ego_occupancy_rgbd )
+target_link_libraries(ego_occupancy_rgbd PUBLIC ego_occupancy ego_odometry ${OpenCV_LIBS})
+# 显示仍使用当前跟踪帧，保持建图目标与定位桥接库独立。
+add_library(ego_current_frame STATIC src/current_frame.cpp)
+target_link_libraries(ego_current_frame PUBLIC ego_occupancy_rgbd)
+ego_warnings(ego_occupancy_rgbd)
+ego_warnings(ego_current_frame)
 
 target_include_directories(ego_occupancy_rgbd PUBLIC ${OpenCV_INCLUDE_DIRS})
 add_library(ego_camera_live src/live_source.cpp)

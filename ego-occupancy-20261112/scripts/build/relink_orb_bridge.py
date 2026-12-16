@@ -30,7 +30,7 @@ def prepare(ego, bridge_library=None):
     for entry in m['objects']:require(Path(entry['object']),entry['object_sha256'])
     for name,h in v['patched_objects'].items():require(ego/'core/obj'/name,h)
     for name,h in v['patched_sources'].items():require(ego/'core/src'/name,h)
-    header=ego/'src/orb_bridge/include/pose_bridge.h'
+    header=ego/'src/orb_adapter/include/pose_bridge.h'
     if sha(header)!=m['bridge_header_sha256']:
         compatibility=ego/'core/bridge-abi-compatibility.json'
         if not compatibility.is_file():raise RuntimeError('Hash mismatch; verify current bridge ABI before relink')

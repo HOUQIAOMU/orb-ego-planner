@@ -70,6 +70,8 @@ struct RayObservation {
   TimePoint received{};
   Vec3 origin = Vec3::Zero();
   std::vector<Ray> rays;
+  // 异步输入从配对成功开始计算处理耗时。快照年龄仍从深度图 received 算起。
+  std::optional<TimePoint> matched_at;
 };
 
 struct Metadata {

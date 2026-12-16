@@ -60,23 +60,6 @@ std::string FormatXyz(const Vec3& point) {
   return stream.str();
 }
 
-const char* TrackingStateName(int state) {
-  switch (state) {
-    case 0:
-      return "NO IMAGES";
-    case 1:
-      return "INITIALIZING";
-    case 2:
-      return "OK";
-    case 3:
-      return "RECENTLY LOST";
-    case 4:
-      return "LOST";
-    default:
-      return "UNAVAILABLE";
-  }
-}
-
 const char* ColorModeName(ColorMode mode) {
   switch (mode) {
     case ColorMode::CameraDepth:
@@ -349,7 +332,7 @@ struct OccupancyDisplay::Impl {
               pose = cameraPoseForMap(*frame, *snapshot, status, now, max_pose_age);
             }
             const double age = std::chrono::duration<double>(now - frame->received).count();
-            tracking_label = std::string(TrackingStateName(frame->pose.tracking_state));
+            tracking_label = std::string(frame->pose.tracking_label);
             frame_label =
                 std::to_string(frame->capture_index) + (age > max_pose_age ? " STALE" : "");
             if (pose) {
@@ -357,7 +340,7 @@ struct OccupancyDisplay::Impl {
               xyz_label = FormatXyz(pose->translation());
             } else {
               xyz_label = std::string("--");
-              if (!frame->pose_verified || !ego_pose_bridge::IsCurrent(frame->pose)) {
+              if (!frame->pose_verified || !frame->pose.isCurrent()) {
                 pose_label = std::string("INVALID: tracking/source");
               } else if (age < 0 || age > max_pose_age) {
                 pose_label = std::string("STALE: age limit");
@@ -371,7 +354,7 @@ struct OccupancyDisplay::Impl {
               cv::rectangle(image, cv::Rect(0, 0, image.cols, std::min(30, image.rows)),
                             cv::Scalar(0, 0, 0), cv::FILLED);
               const std::string title = "CURRENT FRAME " + std::to_string(frame->capture_index) +
-                                        "  " + TrackingStateName(frame->pose.tracking_state);
+                                        "  " + frame->pose.tracking_label;
               cv::putText(image, title, cv::Point(8, 21), cv::FONT_HERSHEY_SIMPLEX, 0.5,
                           cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
               glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -525,7 +508,7 @@ std::string OccupancyDisplay::error() const {
   return impl_->failure;
 }
 
-void OccupancyDisplay::publishCurrentFrame(const cv::Mat& bgr, const ego_pose_bridge::Record& pose,
+void OccupancyDisplay::publishCurrentFrame(const cv::Mat& bgr, const CameraPose& pose,
                                            std::uint64_t capture_index, TimePoint received,
                                            bool verified) {
   impl_->frames.publish(bgr, pose, capture_index, received, verified);

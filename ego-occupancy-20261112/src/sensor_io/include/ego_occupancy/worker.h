@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-#include "pose_bridge.h"
+#include <ego_odometry/odometry.h>
 #include <ego_occupancy/depth.h>
 
 namespace ego_occupancy {
@@ -25,24 +25,31 @@ struct WorkerStats {
   std::string error;
 };
 
+struct DepthFrame {
+  cv::Mat depth;
+  double timestamp;  // 深度图测量时间，与里程计使用同一时间轴。
+  std::uint64_t index;
+  TimePoint received;
+  std::uint64_t world_id = 0;
+};
+
 class MappingWorker {
  public:
-  MappingWorker(const Config& config,
-                const CameraModel& camera,
+  MappingWorker(const Config& config, const CameraModel& camera,
+                const ego_odometry::Odometry& odometry, const Eigen::Isometry3d& T_B_C,
                 const std::filesystem::path& diagnostics = {});
   ~MappingWorker();
 
   MappingWorker(const MappingWorker&) = delete;
   MappingWorker& operator=(const MappingWorker&) = delete;
 
-  bool submit(const cv::Mat& owned_depth,
-              const ego_pose_bridge::Record& pose,
-              std::uint64_t capture_index,
-              TimePoint received);
-
-  bool waitFor(std::uint64_t capture_index, std::chrono::milliseconds timeout);
-
-  void trackingLost(const std::string& reason);
+  bool submit(const DepthFrame& frame);
+  // 新位姿到达时唤醒等待中的深度帧，即便本次没有新深度图。
+  void notifyOdometry();
+  // 只等本轮可匹配的数据处理完，回放线程还需要继续提供后续位姿。
+  void waitUntilIdle();
+  // source 仅用于兼容现有地图快照、显示与预览的来源标记。
+  void resetWorld(std::uint64_t world_id, SourceStamp source = {});
   void stop();
 
   MapReader reader() const;

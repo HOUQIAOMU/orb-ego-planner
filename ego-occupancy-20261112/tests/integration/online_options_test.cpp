@@ -40,6 +40,16 @@ int main() {
     if (ego_occupancy::parseOptions(mission).viewer ||
         ego_occupancy::usage().find("--mission-config") == std::string::npos)
       throw std::runtime_error("headless mission option missing");
+    if (ego_occupancy::parseOptions(mission).hand)
+      throw std::runtime_error("default mission must remain automatic");
+    auto hand_mission = mission;
+    hand_mission.push_back("--hand");
+    // Must accept a valueless flag; both argument orders must work.
+    if (!ego_occupancy::parseOptions(hand_mission).hand)
+      throw std::runtime_error("hand mode missing");
+    hand_mission.insert(hand_mission.begin(), "--hand");
+    if (!ego_occupancy::parseOptions(hand_mission).hand)
+      throw std::runtime_error("hand mode missing");
     auto missing_odometry = mission;
     missing_odometry.resize(missing_odometry.size() - 2);
     rejected = false;

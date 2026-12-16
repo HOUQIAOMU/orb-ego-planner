@@ -1,24 +1,25 @@
 /*
 核心工作是取一对 RGB-D 图像，让 ORB-SLAM3 计算这帧的位姿，
-确认位姿确实属于这帧，再把深度和位姿交给体素建图线程。
+把机体状态写入里程计缓存，建图线程再按深度图时间独立查询位姿。
 它还负责启动、限频、统计、规划和显示的接线，以及退出时保存地图。
 */
 
 #include <ego_occupancy/io.h>
 #include <ego_occupancy/options.h>
 #include <ego_occupancy/worker.h>
+#include <ego_odometry/odometry.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -31,6 +32,7 @@
 
 #ifdef EGO_HAS_PLANNER
 #include "online_planning_session.h"
+#include <ego_occupancy/terminal_plan_input.h>
 #include "planning_io.h"
 #endif
 
@@ -38,10 +40,9 @@
 #include <ego_occupancy/display.h>
 #endif
 
-#include "System.h"
 #include "live_dispatch.h"
 #include "live_source.h"
-#include "odometry_frame.h"
+#include "orb_adapter.h"
 #include "orb_live_common.h"
 
 namespace fs = std::filesystem;
@@ -54,70 +55,6 @@ volatile std::sig_atomic_t g_interrupted = 0;
 // 信号处理仅置位退出标志，清理与文件写出留给主循环完成。
 void SignalHandler(int) {
   g_interrupted = 1;
-}
-
-// 读取速度滤波参数、相机到机体外参和初始世界系姿态补偿。
-ego_planner::app::OdometryFrameAdapter ReadOdometryConfig(const fs::path& path) {
-  cv::FileStorage storage(path.string(), cv::FileStorage::READ);
-  if (!storage.isOpened()) {
-    throw std::invalid_argument("cannot open odometry config");
-  }
-  const auto number = [](const cv::FileNode& node) {
-    if (!node.isReal() && !node.isInt()) {
-      throw std::invalid_argument("odometry config expects a number for " + node.name());
-    }
-    const double value = node.real();
-    if (!std::isfinite(value)) {
-      throw std::invalid_argument("odometry config expects finite values");
-    }
-    return value;
-  };
-  const auto optional_number = [&](const char* key, double fallback) {
-    const auto node = storage[key];
-    return node.empty() ? fallback : number(node);
-  };
-  ego_odometry::OdometryConfig config;
-  const auto speed = storage["max_plausible_speed_mps"];
-  if (speed.empty()) {
-    throw std::invalid_argument("odometry config requires max_plausible_speed_mps");
-  }
-  config.max_plausible_speed_mps = number(speed);
-  config.filter_time_constant_sec = optional_number("filter_time_constant_sec", .1);
-  config.max_sample_gap_sec = optional_number("max_sample_gap_sec", .5);
-  const auto extrinsic = storage["T_C_B"];
-  if (!extrinsic.empty()) {
-    if (!extrinsic.isSeq() || extrinsic.size() != 16) {
-      throw std::invalid_argument("T_C_B expects 16 row-major values");
-    }
-    int index = 0;
-    for (const auto& entry : extrinsic) {
-      config.T_C_B.matrix()(index / 4, index % 4) = number(entry);
-      ++index;
-    }
-  }
-  return {config, optional_number("roll_deg", 0), optional_number("pitch_deg", 0)};
-}
-
-// 把估速器状态转换为日志字段，保留等待、跳变与样本间断等诊断。
-const char* OdometryStatusName(ego_odometry::OdometryStatus status) {
-  using ego_odometry::OdometryStatus;
-  switch (status) {
-    case OdometryStatus::InvalidPose:
-      return "invalid_pose";
-    case OdometryStatus::AwaitingVelocity:
-      return "awaiting_velocity";
-    case OdometryStatus::SourceChanged:
-      return "source_changed";
-    case OdometryStatus::TimestampDiscontinuity:
-      return "timestamp_discontinuity";
-    case OdometryStatus::SampleGap:
-      return "sample_gap";
-    case OdometryStatus::PoseJump:
-      return "pose_jump";
-    case OdometryStatus::Ready:
-      return "ready";
-  }
-  return "unknown";
 }
 
 struct Input {
@@ -243,7 +180,8 @@ int Run(int argc, char** argv) {
   }
 
   Options options;
-  std::optional<ego_planner::app::OdometryFrameAdapter> odometry;
+  std::unique_ptr<ego_planner::app::OrbAdapter> configured_orb;
+  double interpolation_gap_sec = ego_odometry::Odometry::kDefaultMaxInterpolationGapSec;
   CameraModel camera;
   Config config;
   std::vector<Input> inputs;
@@ -272,9 +210,22 @@ int Run(int argc, char** argv) {
     config = readMapConfig(options.map_config.string());
     // Validate dimensions/budget without allocating a full mapper during --check.
     validateConfig(config);
+    cv::FileStorage odometry_config;
     if (!options.odometry_config.empty()) {
-      odometry.emplace(ReadOdometryConfig(options.odometry_config));
+      if (!odometry_config.open(options.odometry_config.string(), cv::FileStorage::READ)) {
+        throw std::invalid_argument("cannot open odometry config");
+      }
+      // 插值间隔属于通用里程计，定位适配器只读取自己的标定和估速参数。
+      const auto gap = odometry_config["max_interpolation_gap_sec"];
+      if (!gap.empty()) {
+        interpolation_gap_sec = gap.real();
+        if ((!gap.isReal() && !gap.isInt()) || !std::isfinite(interpolation_gap_sec) ||
+            interpolation_gap_sec <= 0) {
+          throw std::invalid_argument("max_interpolation_gap_sec must be positive and finite");
+        }
+      }
     }
+    configured_orb = std::make_unique<ego_planner::app::OrbAdapter>(odometry_config);
 
     if (!options.live) {
       inputs = LoadSequence(options, camera);
@@ -339,18 +290,17 @@ int Run(int argc, char** argv) {
   fs::create_directories(options.output);
   fs::copy_file(options.camera, options.output / "camera.yaml");
   fs::copy_file(options.map_config, options.output / "map-config.yaml");
-  if (odometry) {
+  if (!options.odometry_config.empty()) {
     fs::copy_file(options.odometry_config, options.output / "odometry-config.yaml");
   }
 
-  const std::uint64_t session =
-      static_cast<std::uint64_t>(Clock::now().time_since_epoch().count()) ^
-      static_cast<std::uint64_t>(getpid());
-  ego_pose_bridge::Initialize(session ? session : 1);
-
-  // 模块装配：地图读端同时提供给规划和显示，逐帧输入来自同一跟踪结果。
-  MappingWorker mapping(config, camera, options.output / "mapping.csv");
+  ego_odometry::Odometry odometry(interpolation_gap_sec);
+  MappingWorker mapping(config, camera, odometry, configured_orb->cameraToBody(),
+                        options.output / "mapping.csv");
+  // 先注销定位回调，再销毁它引用的建图线程和里程计。
+  auto orb = std::move(configured_orb);
 #ifdef EGO_HAS_PLANNER
+  std::atomic<bool> planning_input_ready{false};
   std::unique_ptr<ego_planner::app::OnlinePlanningSession> planning;
   if (planning_config) {
     fs::copy_file(options.planning_config, options.output / "planning-config.yaml");
@@ -359,7 +309,7 @@ int Run(int argc, char** argv) {
     }
     planning = std::make_unique<ego_planner::app::OnlinePlanningSession>(
         mapping.reader(), *planning_config, options.output / "planning", options.probe_start_m,
-        options.probe_goal_m, options.odometry_start, std::move(mission));
+        options.probe_goal_m, options.odometry_start, std::move(mission), options.hand);
   }
 #endif
 
@@ -367,7 +317,7 @@ int Run(int argc, char** argv) {
   std::unique_ptr<OccupancyDisplay> display;
   if (options.viewer) {
     DisplaySettings display_settings;
-    display_settings.world_z_up = odometry.has_value();
+    display_settings.world_z_up = !options.odometry_config.empty();
     if (options.display_color == "axis") {
       display_settings.color_mode = ColorMode::MapAxis;
     } else if (options.display_color == "flat") {
@@ -376,7 +326,9 @@ int Run(int argc, char** argv) {
 #ifdef EGO_HAS_PLANNER
     if (planning) {
       display_settings.planning_layer = [&planning] { return planning->layer(); };
-      display_settings.trigger_planning = [&planning] { planning->trigger(); };
+      display_settings.trigger_planning = [&planning, &planning_input_ready] {
+        if (planning_input_ready.load()) planning->trigger();
+      };
       display_settings.clear_planning = [&planning] { planning->clear(); };
     }
 #endif
@@ -387,31 +339,22 @@ int Run(int argc, char** argv) {
   }
 #endif
 
-  // Preserve original core and GUI baseline. The installed ORB Shutdown does not
-  // join all workers; retain this object until process-level _Exit after our IO
-  // joins.
-  auto* slam = new ORB_SLAM3::System(options.vocabulary.string(), options.camera.string(),
-                                     ORB_SLAM3::System::RGBD, false);
+  orb->start(options.vocabulary, options.camera, options.output, odometry, mapping);
+
+#ifdef EGO_HAS_PLANNER
+  // ORB 完成配置/词典读取之后才接受手动输入；不阻塞 SLAM 或建图。
+  TerminalPlanInput plan_input(options.hand);
+  planning_input_ready = true;
+  if (options.hand) {
+    std::cout << "PLANNING_WAIT_START: press p in terminal/viewer or click Plan P"
+              << (plan_input.available() ? " (no Enter needed)" : " (terminal input unavailable)")
+              << std::endl;
+  }
+#endif
 
   std::unique_ptr<LiveSource> live;
   if (options.live) {
     live = std::make_unique<LiveSource>(options, camera, fps);
-  }
-
-  std::ofstream tracking(options.output / "poses.csv");
-  tracking.exceptions(std::ios::failbit | std::ios::badbit);
-  tracking
-      << "capture_index,orb_frame,timestamp_sec,depth_timestamp_sec,state,captured,"
-         "pose_frame_verified,session,map_token,revision,track_ms,tx_m,ty_m,tz_m,slam_input_host_age_ms\n"
-      << std::setprecision(std::numeric_limits<double>::max_digits10);
-  std::ofstream odometry_log;
-  if (odometry) {
-    odometry_log.exceptions(std::ios::failbit | std::ios::badbit);
-    odometry_log.open(options.output / "odometry.csv");
-    odometry_log
-        << "capture_index,timestamp_sec,session,map_token,revision,pose_valid,velocity_valid,"
-           "status,dt_sec,raw_speed_mps,x_m,y_m,z_m,qx,qy,qz,qw,vx_mps,vy_mps,vz_mps\n"
-        << std::setprecision(std::numeric_limits<double>::max_digits10);
   }
 
   std::uint64_t processed = 0;
@@ -419,8 +362,7 @@ int Run(int argc, char** argv) {
   std::uint64_t slam_stale_dropped = 0;
   int tracking_state = -1;
   std::uint64_t tracking_revision = 0;
-  std::uint64_t last_submitted = 0;
-  bool have_submitted = false;
+  std::uint64_t last_map_world = 0;
   double last_map_time = -std::numeric_limits<double>::infinity();
   const auto started = Clock::now();
   auto last_progress = started;
@@ -458,6 +400,9 @@ int Run(int argc, char** argv) {
 
   try {
     while (!g_interrupted) {
+#ifdef EGO_HAS_PLANNER
+      if (planning && plan_input.pressed()) planning->trigger();
+#endif
 #ifdef EGO_HAS_DISPLAY
       if (display && display->closed()) {
         break;
@@ -508,36 +453,20 @@ int Run(int argc, char** argv) {
         checkWorkersAndReport(before);
         continue;
       }
-      // 先跟踪并绑定当前帧，再把统一世界系下的位姿送入里程计、规划和建图。
-      slam->TrackRGBD(frame->color, frame->depth, frame->color_sec);
-      const auto after = Clock::now();
-      const auto record = ego_pose_bridge::Last();
+      // ORB 位姿对应彩色测量时刻，建图稍后按深度测量时刻查询里程计。
+      const auto tracked = orb->track(*frame, bool(live));
+      const auto world = tracked.world_id;
+      const bool bound = world.has_value();
       ++processed;
-      tracking_state = record.tracking_state;
-      tracking_revision = record.revision;
-
-      auto tracked = odometry
-                         ? odometry->update(record, frame->color_sec, frame->index, frame->received)
-                         : ego_planner::app::TrackingFrame{
-                               record,
-                               record.captured && record.timestamp_sec == frame->color_sec &&
-                                   ego_pose_bridge::IsCurrent(record),
-                               std::nullopt};
-      const bool bound = tracked.verified;
+      tracking_state = tracked.tracking_state;
+      tracking_revision = tracked.pose.source.revision;
 #ifdef EGO_HAS_PLANNER
       if (planning) {
         planning->update(tracked.pose, frame->index, frame->received, bound, tracked.odometry);
       }
 #endif
-      const bool pose_jump =
-          tracked.odometry && tracked.odometry->status == ego_odometry::OdometryStatus::PoseJump;
       if (bound) {
         ++valid;
-      } else {
-        mapping.trackingLost(pose_jump ? "odometry pose jump" : "tracking not valid/current");
-        if (pose_jump) {
-          last_map_time = -std::numeric_limits<double>::infinity();
-        }
       }
 
 #ifdef EGO_HAS_DISPLAY
@@ -547,50 +476,18 @@ int Run(int argc, char** argv) {
       }
 #endif
 
-      const Eigen::Map<const Eigen::Matrix4f> transform(tracked.pose.T_world_camera.data());
-      tracking << frame->index << ',' << record.frame_id << ',' << frame->color_sec << ','
-               << frame->depth_sec << ',' << record.tracking_state << ',' << record.captured << ','
-               << bound << ',' << record.session << ',' << record.map_token << ','
-               << record.revision << ','
-               << std::chrono::duration<double, std::milli>(after - before).count() << ','
-               << transform(0, 3) << ',' << transform(1, 3) << ',' << transform(2, 3) << ',';
-      if (live) {
-        tracking << std::chrono::duration<double, std::milli>(before - frame->received).count();
-      }
-      tracking << '\n';
-      tracking.flush();
-
-      if (tracked.odometry) {
-        const auto& state = *tracked.odometry;
-        odometry_log << state.state_id << ',' << state.capture_sec << ',' << state.source.session
-                     << ',' << state.source.map << ',' << state.source.revision << ','
-                     << (bound && state.pose_valid) << ',' << (bound && state.velocity_valid) << ','
-                     << OdometryStatusName(state.status) << ',' << state.dt_sec << ',';
-        if (state.raw_speed_mps) {
-          odometry_log << *state.raw_speed_mps;
-        }
-        const auto writeVector = [&](const Eigen::Vector3d& p) {
-          odometry_log << ',' << p.x() << ',' << p.y() << ',' << p.z();
-        };
-        writeVector(state.position_w_m);
-        const auto& q = state.orientation_w_body;
-        odometry_log << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w();
-        writeVector(state.velocity_w_mps);
-        odometry_log << '\n';
-      }
-
-      if (bound && (frame->color_sec - last_map_time >= 1.0 / options.mapping_hz)) {
-        if (mapping.submit(frame->depth, tracked.pose, frame->index, frame->received)) {
-          last_submitted = frame->index;
-          have_submitted = true;
-          last_map_time = frame->color_sec;
-          if (!options.live && !mapping.waitFor(last_submitted, std::chrono::seconds(10))) {
-            throw std::runtime_error("offline mapping worker timeout");
-          }
+      if (world && (*world != last_map_world ||
+                    frame->depth_sec - last_map_time >= 1.0 / options.mapping_hz)) {
+        if (mapping.submit({frame->depth, frame->depth_sec, frame->index, frame->received, *world})) {
+          last_map_time = frame->depth_sec;
+          last_map_world = *world;
         }
       }
+      if (!live) {
+        mapping.waitUntilIdle();
+      }
 
-      checkWorkersAndReport(after);
+      checkWorkersAndReport(Clock::now());
     }
   } catch (const std::exception& error) {
     failure = error.what();
@@ -604,13 +501,8 @@ int Run(int argc, char** argv) {
       failure = live->error();
     }
   }
-  if (odometry) {
-    odometry_log.close();
-  }
-  if (have_submitted && !mapping.waitFor(last_submitted, std::chrono::seconds(10)) &&
-      failure.empty()) {
-    failure = "mapping drain timeout";
-  }
+  orb->closeLogs();
+  mapping.waitUntilIdle();
 
 #ifdef EGO_HAS_DISPLAY
   if (display) {
@@ -664,7 +556,12 @@ int Run(int argc, char** argv) {
   if (!summary.isOpened()) {
     throw std::runtime_error("cannot write summary");
   }
-  summary << "mode" << (options.live ? "live" : "replay") << "processed"
+  const double pair_limit = live && options.camera_backend == CameraBackend::RealSense
+                                ? 0.010
+                                : orb_live::kMaxRgbdPairSkewSec;
+  summary << "mode" << (options.live ? "live" : "replay")
+          << "rgbd_pair_limit_sec" << pair_limit
+          << "max_interpolation_gap_sec" << interpolation_gap_sec << "processed"
           << static_cast<double>(processed) << "verified_poses" << static_cast<double>(valid)
           << "fused" << static_cast<double>(stats.fused) << "mapping_rejected"
           << static_cast<double>(stats.rejected) << "mapping_queue_dropped"

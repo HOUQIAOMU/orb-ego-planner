@@ -8,14 +8,14 @@ class RelinkInputs(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.project=Path(self.tmp.name);self.ego=self.project/'ego-occupancy-20261112';orb=self.project/'ORB_SLAM3'
-        for d in [self.ego/'core/lib',self.ego/'core/obj',self.ego/'core/src',self.ego/'src/orb_bridge/include',self.ego/'build/release/lib',orb/'lib',orb/'build']:d.mkdir(parents=True,exist_ok=True)
-        for p in [orb/'lib/libORB_SLAM3.so',orb/'build/baseline.o',self.ego/'core/obj/System.cc.o',self.ego/'core/src/System.cc',self.ego/'src/orb_bridge/include/pose_bridge.h',self.ego/'build/release/lib/libego_pose_bridge.so']:
+        for d in [self.ego/'core/lib',self.ego/'core/obj',self.ego/'core/src',self.ego/'src/orb_adapter/include',self.ego/'build/release/lib',orb/'lib',orb/'build']:d.mkdir(parents=True,exist_ok=True)
+        for p in [orb/'lib/libORB_SLAM3.so',orb/'build/baseline.o',self.ego/'core/obj/System.cc.o',self.ego/'core/src/System.cc',self.ego/'src/orb_adapter/include/pose_bridge.h',self.ego/'build/release/lib/libego_pose_bridge.so']:
             p.write_bytes(b'fixture '+p.name.encode())
         self.live=self.ego/'core/lib/libORB_SLAM3.so';self.live.write_bytes(b'preserve live core')
         old=self.project/'old-ego'
         manifest={'orb_root':str(orb),'baseline_library_sha256':digest(orb/'lib/libORB_SLAM3.so'),
                   'dependencies_sha256':{},'objects':[{'object':str(orb/'build/baseline.o'),'object_sha256':digest(orb/'build/baseline.o')}],
-                  'bridge_header_sha256':digest(self.ego/'src/orb_bridge/include/pose_bridge.h'),
+                  'bridge_header_sha256':digest(self.ego/'src/orb_adapter/include/pose_bridge.h'),
                   'commands':[['/usr/bin/c++','-o',str(old/'core/lib/libORB_SLAM3.so'),str(old/'core/obj/System.cc.o'),str(orb/'build/baseline.o'),str(old/'build/libego_pose_bridge.so'),'-Wl,-rpath,'+str(old/'build')]]}
         origin=self.ego/'core/build-manifest.json';origin.write_text(json.dumps(manifest))
         migration={'old_ego_root':str(old),'original_manifest_sha256':digest(origin),
@@ -43,7 +43,7 @@ class RelinkInputs(unittest.TestCase):
             validate('libego_pose_bridge.so => '+str(self.project/'wrong/libego_pose_bridge.so')+' (0x1234)\n',bridge)
         with self.assertRaises(RuntimeError):validate('libego_pose_bridge.so => not found\n',bridge)
     def test_changed_bridge_header_rejected(self):
-        (self.ego/'src/orb_bridge/include/pose_bridge.h').write_bytes(b'ABI changed')
+        (self.ego/'src/orb_adapter/include/pose_bridge.h').write_bytes(b'ABI changed')
         self.assertNotEqual(self.check().returncode,0)
     def test_explicit_bridge_rewrites_link_and_rpath(self):
         bridge=self.ego/'build/release/lib/libego_pose_bridge.so'

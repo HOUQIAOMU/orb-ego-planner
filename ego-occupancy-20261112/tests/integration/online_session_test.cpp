@@ -46,7 +46,7 @@ int main() {
     auto root =
         std::filesystem::temp_directory_path() / ("ego-online-session-" + std::to_string(getpid()));
     app::OnlinePlanningSession session(map.reader(), cfg, root, .5, .9);
-    session.update(record, 7, Clock::now(), true);
+    session.update(app::toCameraPose(record), 7, Clock::now(), true);
     CHECK(session.trigger());
     auto deadline = Clock::now() + std::chrono::seconds(3);
     while (!session.layer().ready && Clock::now() < deadline) {
@@ -80,7 +80,7 @@ int main() {
     const auto faultroot = root.string() + "-io-fault";
     app::OnlinePlanningSession broken(map.reader(), cfg, faultroot, .5, .9);
     std::filesystem::create_directory(std::filesystem::path(faultroot) / "request-1-candidate-1");
-    broken.update(record, 9, Clock::now(), true);
+    broken.update(app::toCameraPose(record), 9, Clock::now(), true);
     CHECK(broken.trigger());
     const auto failed_deadline = Clock::now() + std::chrono::seconds(3);
     while (broken.error().empty() && Clock::now() < failed_deadline) {
@@ -114,9 +114,9 @@ int main() {
 
     const auto odom_root = root.string() + "-odometry";
     app::OnlinePlanningSession measured(map.reader(), cfg, odom_root, .5, .9, true);
-    measured.update(initial.pose, 30, Clock::now(), initial.verified, initial.odometry);
+    measured.update(app::toCameraPose(initial.pose), 30, Clock::now(), initial.verified, initial.odometry);
     CHECK(!measured.trigger());
-    measured.update(moving.pose, 32, moving.odometry->received, moving.verified, moving.odometry);
+    measured.update(app::toCameraPose(moving.pose), 32, moving.odometry->received, moving.verified, moving.odometry);
     CHECK(measured.trigger());
     CHECK(measured.layer().start.isApprox(moving.odometry->position_w_m));
 
@@ -158,7 +158,7 @@ int main() {
     waitFor([&] { return automatic.layer().reason.find("odometry") != std::string::npos; });
     auto mission_pose = moving.pose;
     mission_pose.T_world_camera[14] = .35f;
-    automatic.update(mission_pose, 32, Clock::now(), false);
+    automatic.update(app::toCameraPose(mission_pose), 32, Clock::now(), false);
     auto mission_odom = *moving.odometry;
     mission_odom.position_w_m.z() = .35;
     mission_odom.velocity_valid = false;
@@ -178,13 +178,13 @@ int main() {
     };
     publish(1, false);
     mission_odom.received = Clock::now();
-    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    automatic.update(app::toCameraPose(mission_pose), 32, mission_odom.received, true, mission_odom);
     waitFor([&] {
       return automatic.layer().reason.find("odometry pose and velocity") != std::string::npos;
     });
     mission_odom.velocity_valid = true;
     mission_odom.received = Clock::now();
-    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    automatic.update(app::toCameraPose(mission_pose), 32, mission_odom.received, true, mission_odom);
     // 起点/通道未经观测而为 Unknown；膨胀层为空时应直接启动，无须强刷 Free。
     CHECK(mission_map.reader().acquire()->query(mission_odom.position_w_m).state ==
           ego_occupancy::VoxelState::Unknown);
@@ -192,15 +192,56 @@ int main() {
     CHECK(automatic.layer().goal.isApprox(mission_cfg.goal_m));
     waitFor([&] {
       mission_odom.received = Clock::now();
-      automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+      automatic.update(app::toCameraPose(mission_pose), 32, mission_odom.received, true, mission_odom);
       return automatic.layer().ready;
     });
     CHECK(automatic.layer().status.find("EXEC_TRAJ") != std::string::npos);
     CHECK(std::filesystem::exists(std::filesystem::path(mission_root) / "active_trajectory.csv"));
     CHECK(!automatic.trigger());
     automatic.clear();
-    automatic.update(mission_pose, 32, mission_odom.received, true, mission_odom);
+    automatic.update(app::toCameraPose(mission_pose), 32, mission_odom.received, true, mission_odom);
     automatic.stop();
+    // Hand mode must not submit before p/Plan P, even with usable inputs.
+    auto hand_odom = mission_odom;
+    auto hand_pose = mission_pose;
+    const auto hand_root = root.string() + "-hand";
+    app::OnlinePlanningSession hand(mission_map.reader(), cfg, hand_root, .5, .9, true, mission_cfg,
+                                    true);
+    hand_odom.received = Clock::now();
+    hand.update(app::toCameraPose(hand_pose), 32, hand_odom.received, true, hand_odom);
+    waitFor([&] { return hand.layer().status.find("INIT") != std::string::npos; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(!hand.layer().has_task && hand.layer().trajectory.empty());
+    CHECK(hand.layer().reason.find("p") != std::string::npos);
+    // Tracking/map changes while waiting must not bind the initial mission epoch.
+    mission_map.reset(source, Vec3::Zero());
+    publish(1, true);
+    // A trigger before valid odometry latches; data readiness still gates solving.
+    hand_odom.state_id = 33;
+    hand_odom.velocity_valid = false;
+    hand_odom.position_w_m.z() = .4;
+    hand_pose.T_world_camera[14] = .4f;
+    hand_odom.received = Clock::now();
+    hand.update(app::toCameraPose(hand_pose), 33, hand_odom.received, true, hand_odom);
+    CHECK(hand.trigger());
+    CHECK(!hand.trigger());
+    waitFor([&] { return hand.layer().reason.find("odometry") != std::string::npos; });
+    CHECK(!hand.layer().has_task);
+    hand_odom.velocity_valid = true;
+    waitFor([&] {
+      hand_odom.received = Clock::now();
+      hand.update(app::toCameraPose(hand_pose), 33, hand_odom.received, true, hand_odom);
+      return hand.layer().ready;
+    });
+    CHECK(hand.layer().start.isApprox(Vec3(0, 0, .4), 1e-6));
+    CHECK(hand.layer().goal.isApprox(mission_cfg.goal_m));
+    const auto active_version = hand.layer().version;
+    CHECK(!hand.trigger());
+    CHECK(hand.layer().version == active_version);
+    hand.clear();
+    CHECK(!hand.trigger() && !hand.layer().ready);
+    hand.stop();
+    std::filesystem::remove_all(hand_root);
 
     std::ifstream mission_events(std::filesystem::path(mission_root) / "events.jsonl");
     const std::string mission_log((std::istreambuf_iterator<char>(mission_events)), {});
@@ -250,7 +291,7 @@ int main() {
     failure_odom.position_w_m = Vec3::Constant(.05);
     failure_odom.velocity_w_mps.setZero();
     failure_odom.received = Clock::now();
-    failing.update(failure_pose, 32, failure_odom.received, true, failure_odom);
+    failing.update(app::toCameraPose(failure_pose), 32, failure_odom.received, true, failure_odom);
     waitFor([&] {
       return failing.layer().reason.find("NoTraversableLocalTarget") != std::string::npos;
     });
@@ -291,7 +332,7 @@ int main() {
     ego_pose_bridge::Capture(4, 1.26, &identity, moving_pose.data(), 2, true);
     const auto jump = frames.update(ego_pose_bridge::Last(), 1.26, 33, Clock::now());
     CHECK(!jump.verified && jump.odometry->status == ego_odometry::OdometryStatus::PoseJump);
-    measured.update(jump.pose, 33, jump.odometry->received, jump.verified, jump.odometry);
+    measured.update(app::toCameraPose(jump.pose), 33, jump.odometry->received, jump.verified, jump.odometry);
     CHECK(!measured.trigger() && !measured.layer().ready);
     measured.stop();
     // A level forward camera maps FLU body axes into optical camera axes.

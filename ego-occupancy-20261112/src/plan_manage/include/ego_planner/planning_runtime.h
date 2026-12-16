@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ego_odometry/state.h>
+#include <ego_odometry/tracked_state.h>
 #include <ego_planner/planner_core.h>
 #include <ego_planner/planning_fsm.h>
 #include <ego_planner/timed_trajectory.h>
@@ -18,7 +18,7 @@ struct RuntimeState {
   Clock::time_point received{};  // 主机steady_clock，不能填传感器时间戳。
   std::uint64_t state_id = 0;
   bool valid = false;
-  std::optional<ego_odometry::OdometryState> odometry;
+  std::optional<ego_odometry::TrackedOdometry> odometry;
 };
 
 struct RuntimeOptions {

@@ -3,13 +3,12 @@
 #include <chrono>
 #include <iostream>
 
-#include "odometry_frame.h"
+#include "orb_mapping_input.h"
 #include "test_support.h"
 
 int main() {
   try {
     namespace occ = ego_occupancy;
-    using namespace std::chrono_literals;
     ego_pose_bridge::Initialize(789);
     ego_odometry::OdometryConfig reference;
     reference.max_plausible_speed_mps = 4;
@@ -22,7 +21,9 @@ int main() {
     config.size = {4, 4, 4};
     config.inflation.setZero();
     config.resolution = .1;
-    occ::MappingWorker worker(config, camera);
+    ego_odometry::Odometry odometry;
+    occ::MappingWorker worker(config, camera, odometry, reference.T_C_B.inverse());
+    ego_planner::app::OrbMappingInput input(odometry, worker);
     const cv::Mat depth(1, 1, CV_16UC1, cv::Scalar(850));
     int map_identity = 0;
     auto frame = [&](std::uint64_t id, double t, float x_optical) {
@@ -35,8 +36,11 @@ int main() {
     for (int i = 1; i <= 2; ++i) {
       const auto still = frame(i, .06 * i, 0.f);
       CHECK(still.verified);
-      CHECK(worker.submit(depth, still.pose, i, still.odometry->received));
-      CHECK(worker.waitFor(i, 2s));
+      const auto world = input.update(still, .06 * i);
+      CHECK(world);
+      CHECK(worker.submit({depth, .06 * i, static_cast<std::uint64_t>(i),
+                           still.odometry->received, *world}));
+      worker.waitUntilIdle();
     }
     const auto first_map = worker.reader().acquire();
     CHECK(first_map);
@@ -46,16 +50,28 @@ int main() {
     const auto jump = frame(3, .18, .30f);
     CHECK(!jump.verified && jump.odometry->status == ego_odometry::OdometryStatus::PoseJump);
     CHECK(jump.odometry->source == first_map->metadata().source);
-    CHECK(!worker.submit(depth, jump.pose, 3, jump.odometry->received));
-    worker.trackingLost("odometry pose jump");
-    CHECK(!worker.reader().isUsable(first_map));
+    CHECK(!input.update(jump, .18));
+    CHECK(worker.reader().isUsable(first_map));
     const auto recovery = frame(4, .24, .30f);
     CHECK(recovery.verified && !recovery.odometry->velocity_valid);
-    CHECK(worker.submit(depth, recovery.pose, 4, recovery.odometry->received));
-    CHECK(worker.waitFor(4, 2s));
+    const auto world = input.update(recovery, .24);
+    CHECK(world && worker.submit({depth, .24, 4, recovery.odometry->received, *world}));
+    worker.waitUntilIdle();
+    const auto same_map = worker.reader().acquire();
+    CHECK(same_map && same_map->metadata().epoch == first_map->metadata().epoch);
+
+    {
+      ego_pose_bridge::CorrectionScope correction("test correction");
+      CHECK(!worker.reader().isUsable(same_map));
+    }
+    CHECK(!input.update(recovery, .24));
+    const auto fresh = frame(5, .30, .30f);
+    const auto next_world = input.update(fresh, .30);
+    CHECK(next_world && *next_world != *world);
+    CHECK(worker.submit({depth, .30, 5, fresh.odometry->received, *next_world}));
+    worker.waitUntilIdle();
     const auto new_map = worker.reader().acquire();
     CHECK(new_map && new_map->metadata().epoch != first_map->metadata().epoch);
-    CHECK(new_map->metadata().source == first_map->metadata().source);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

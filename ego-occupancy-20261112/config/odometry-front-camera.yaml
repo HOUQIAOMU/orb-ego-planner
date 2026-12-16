@@ -3,6 +3,7 @@
 # Replace the rotation and translation with actual installation calibration for flight.
 max_plausible_speed_mps: 4.0 #跳变速度阈值
 filter_time_constant_sec: 0.1
+max_interpolation_gap_sec: 0.20  # 建图插值允许的相邻位姿间隔，单位秒
 max_sample_gap_sec: 0.5 # 相邻有效基准帧间隔超过此值，触发 SampleGap，重新建立估速基准。
 roll_deg: 0.0
 pitch_deg: 0.0

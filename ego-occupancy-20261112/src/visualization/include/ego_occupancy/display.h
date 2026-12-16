@@ -34,7 +34,7 @@ class OccupancyDisplay {
   void stop();
   std::string error() const;
 
-  void publishCurrentFrame(const cv::Mat& bgr, const ego_pose_bridge::Record& pose,
+  void publishCurrentFrame(const cv::Mat& bgr, const CameraPose& pose,
                            std::uint64_t capture_index, TimePoint received, bool verified);
 
  private:

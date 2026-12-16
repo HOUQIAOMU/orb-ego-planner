@@ -8,8 +8,6 @@ import math
 from pathlib import Path
 import struct
 
-# Match the runtime limit and its roundoff allowance for double timestamps.
-MAX_RGBD_PAIR_SKEW_SEC = 0.020 + 1e-8
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('run', type=Path)
@@ -22,6 +20,8 @@ data = args.source_rgbd or root / 'rgbd'
 summary = root / 'summary.yml'
 stats = dict(line.split(': ', 1) for line in summary.read_text().splitlines()
              if ': ' in line) if summary.is_file() else {}
+# The acquisition limit is independent of the odometry interpolation interval.
+MAX_RGBD_PAIR_SKEW_SEC = float(stats.get('rgbd_pair_limit_sec', 0.020 + 1e-8))
 # Older recordings and replay use dense indices. Live best-effort recording can
 # omit frames before they ever reach the manifest, while tracking keeps capture IDs.
 sparse_live = (not args.source_rgbd and stats.get('mode') == 'live'
@@ -104,7 +104,11 @@ for row in mapping:
         continue
     pose = by_index[int(row['capture_index'])]
     assert pose['pose_frame_verified'] == '1'
-    assert pose['orb_frame'] == row['orb_frame'] and pose['map_token'] == row['source_map'] and pose['revision'] == row['source_revision']
+    if 'depth_timestamp_sec' in row:
+        assert float(pose['depth_timestamp_sec']) == float(row['depth_timestamp_sec'])
+    else:
+        assert pose['orb_frame'] == row['orb_frame']
+    assert pose['map_token'] == row['source_map'] and pose['revision'] == row['source_revision']
 result = dict(recorded_pairs=len(frames), processed=len(poses), accepted_updates=sum(r['accepted'] == '1' for r in mapping),
               png_headers='all checked for dimensions/bit depth/color type', timestamps_and_domains='passed',
               frame_and_source_pairing='passed', legacy_rounded_pose_timestamps=args.allow_legacy_rounded_timestamps,

@@ -5,6 +5,36 @@
 #include <utility>
 
 namespace ego_planner::app {
+namespace {
+
+const char* TrackingStateName(int state) {
+  switch (state) {
+    case 0:
+      return "NO IMAGES";
+    case 1:
+      return "INITIALIZING";
+    case 2:
+      return "OK";
+    case 3:
+      return "RECENTLY LOST";
+    case 4:
+      return "LOST";
+    default:
+      return "UNAVAILABLE";
+  }
+}
+
+}  // namespace
+
+ego_occupancy::CameraPose toCameraPose(const ego_pose_bridge::Record& pose) {
+  ego_occupancy::CameraPose result;
+  result.source = {pose.session, pose.map_token, pose.revision};
+  result.T_world_camera.matrix() =
+      Eigen::Map<const Eigen::Matrix4f>(pose.T_world_camera.data()).cast<double>();
+  result.tracking_label = TrackingStateName(pose.tracking_state);
+  result.still_current = [pose] { return pose.captured && ego_pose_bridge::IsCurrent(pose); };
+  return result;
+}
 
 OdometryFrameAdapter::OdometryFrameAdapter(ego_odometry::OdometryConfig config, double roll_deg,
                                            double pitch_deg)

@@ -1,6 +1,6 @@
 # EGO 占据建图与无 ROS 规划
 
-2026-12-09 动态规划更新：按原版 EGO 顺序先尝试碰撞重规划，失败后按 `emergency_time_s`（默认 1 s）选择急停或继续重规划。急停发布实测位置的六点悬停参考，实测速度低于 0.1 m/s 后重新规划；CSV 持续输出。取消旧的切换提前量、求解余量、安全证书和地图年龄急停。窗口继续显示活动轨迹。详见 [碰撞与急停说明](docs/task4-safety.md)。
+2026-12-09 动态规划更新：按原版 EGO 顺序先尝试碰撞重规划，失败后按 `emergency_time_s`（默认 1 s）选择急停或继续重规划。急停发布实测位置的六点悬停参考，实测速度低于 0.1 m/s 后重新规划；CSV 持续输出。取消旧的切换提前量、求解余量、安全证书和地图年龄急停。`--hand` 放行前显示 INIT，窗口曲线显示保持可用。详见 [碰撞与急停说明](docs/task4-safety.md)。
 
 ## 重新编译项目（板端）
 
@@ -66,6 +66,19 @@ bash scripts/run_ego_planner_validation.sh
 `config/replanning-example.yaml`，地图和里程计就绪后自动提交动态规划任务。
 目标点、局部视距和重规划距离在 `config/replanning-example.yaml` 中调整。
 
+需要在无人机悬停结束后再开始时，在 `ego-occupancy-20261112/scripts` 下运行：
+
+```bash
+bash run_ego_replanning.sh --hand
+```
+
+等待 ORB 配置和词典加载完成、终端出现 `PLANNING_WAIT_START` 后，按终端的 `p`（无需回车），
+或在地图窗口按 `p` / 点击现有的 **Plan P** 按钮。等待期间相机、SLAM、里程计与建图照常运行；
+首次规划使用触发后有效的当前状态。如果地图或里程计尚未就绪，触发会保留至输入有效。
+任务启动后仍自动重规划，重复按键不会重置任务；任务清除或段结束后不会被按键重新启动；急停由 FSM 在实测速度低于 0.1 m/s 后自动恢复。
+终端按键要求在交互式终端前台运行（SSH 使用 `ssh -t`）；`--no-viewer --hand` 也可用终端触发。
+不加 `--hand` 时保留原来的默认自动启动。原有 `--max-seconds` 从程序进入建图阶段计时，等待时间也包含在内；
+需要长时间等待悬停时可添加 `--max-seconds 0` 取消时限。
 
 ```bash
 # 手持实验：8 Hz 建图、关闭图像录制、运行 60 秒；保留窗口和轨迹输出。
@@ -116,7 +129,31 @@ bash scripts/run_ego_occupancy.sh \
 若希望四元数按前、左、上的机体轴表达，水平前视相机可使用 `config/odometry-front-camera.yaml`。
 该样例将机体参考点放在相机原点，实际无人机需替换安装外参。原 `odometry-handheld.yaml` 的四元数按光学轴表达。
 启用里程计配置时，三维视图以规划世界 `+Z` 为上方向。黄色视锥及其局部红绿蓝轴分别表示相机光学 `X/Y/Z`。
-同源跳变时废弃旧地图快照和轨迹候选。恢复后检查新地图和速度均有效再触发规划。
+### ORB 定位适配器
+
+主程序在 `apps/rgbd_map.cpp` 里装配模块。默认启动脚本使用
+`config/odometry-front-camera.yaml`，手持配置为 `config/odometry-handheld.yaml`。
+两者都用 `max_interpolation_gap_sec` 控制插值间隔，单位为秒。应用把该值传给
+`Odometry`，换定位源时可以继续使用同一配置项。
+
+在 `src/orb_adapter/` 中按以下顺序阅读每帧处理流程。
+
+1. `src/orb_adapter.cpp` 的 `OrbAdapter::track()` 调用 ORB-SLAM3，通过 `pose_bridge` 读取当前帧记录。
+2. `src/odometry_frame.cpp` 统一世界坐标系。`src/orb_odometry.cpp` 求机体位姿，估算线速度并检查跳变。
+3. `include/orb_mapping_input.h` 将机体状态写入通用里程计，通知建图线程，并处理世界系变化。
+4. 主程序提交深度帧。规划和显示接收通用相机位姿，规划同时接收可选的机体状态。建图独立按深度时间查询里程计。
+
+`pose_bridge.h` 与预编译的 ORB 核心共享二进制接口。外部 ORB-SLAM3 工程和 `core/` 保留原路径。
+采集端的 `orb_live_common.h` 和 `orb_rgbd_recording.h` 提供通用 RGB-D 时间戳、帧和录制功能。
+
+### 里程计与深度图匹配
+
+- 实时采集以首个有效帧对的主机单调时钟接收时刻为基准，对两路测量时间加同一个偏移。这样保留了彩色和深度帧的时间差。回放沿用文件中的共同时间轴。外部定位源须在采集端完成时钟对齐。
+- `Odometry` 保存最近 100 个机体状态。给定深度图测量时间，优先取时间完全相等的有效样本，否则在两帧有效位姿间做位置线性插值和姿态 SLERP。相邻帧间隔上限由里程计 YAML 的 `max_interpolation_gap_sec` 控制，默认 0.05 秒。缺速度不影响建图。
+- `MappingWorker` 最多保留 10 帧深度图。匹配不到就等待新数据，不外推，不按等待时长丢帧。队满时淘汰最旧帧。回放结束、换世界系或停止时清理剩余帧。`mapping_queue_dropped` 包含这些清理计数。快照年龄始终从深度图接收时刻计算。
+- ORB 适配器用 `T_W_B = T_W_C * T_C_B` 求机体状态。建图使用同一份标定的逆变换 `T_B_C`，按 `T_W_C = T_W_B * T_B_C` 恢复深度相机位姿。
+- 短暂丢失和同源跳变只中断插值，保留原地图。换世界系时递增 `world_id`，清理旧帧并使旧快照失效。新世界的首个匹配帧触发地图重建。
+- 其他适配器按时间顺序调用 `odometry.update(state)`，随后调用 `mapping.notifyOdometry()`。深度输入单独调用 `mapping.submit(frame)`。换系时先调用 `mapping.resetWorld(new_id)`，新状态和深度帧均填写该编号。旧快照格式的来源标记可作为第二个参数传入。
 
 ## 实时相机后端
 
@@ -145,7 +182,7 @@ v1 管线做软件 D2C，后端将彩色图校正到同一无畸变网格，再�
 `RGBD.DepthMapFactor = 1000 / getValueScale()`，以最终对齐帧的毫米/原始单位为准。
 
 SV1301S_U3 的两路设备时钟不可直接比较，且不支持 SDK FrameSync。
-后端使用 SDK 报告的主机接收时间，只接收时差不超过 20 ms 的新帧对。
+后端使用 SDK 报告的主机接收时间，当前 Orbbec 帧对采集时差上限为 30 ms，独立于里程计插值间隔。
 接收时间不能证明曝光同步，实际时差和配对率需要上板检查。
 连接多台 Orbbec 时使用 `--serial`。 `--check` 只做配置预检，不打开设备。
 定位 RGB-D 时间配对时，可在在线脚本加 `--orbbec-timing`。终端和 `run.log` 会逐组输出 `ORBBEC_TIMING`，
@@ -170,8 +207,9 @@ RealSense 保存为 `rgbd/D435i.yaml`。运行目录根部另有通用备份 `ca
 | 目录 | 主要职责／文件 |
 |---|---|
 | `src/plan_env` | `map`：概率占据、Free/Occupied/Unknown、只读快照；`io`：地图保存加载 |
+| `src/odometry` | 机体状态缓存与按测量时间插值 |
 | `src/sensor_io` | `depth`、`worker`、`current_frame`、`live_source`：深度输入、建图线程、RGB画面和实时采集 |
-| `src/orb_bridge` | `pose_bridge`：独立ORB核心与应用间的位姿／来源接口 |
+| `src/orb_adapter` | ORB 跟踪、桥接、机体位姿和速度估计、世界系切换、跟踪日志 |
 | `src/bspline` | `bspline`、`polynomial_traj`：轨迹数学 |
 | `src/planner_common` | `planning_types`、`planning_request`、`planning_config`、`seed_builder` |
 | `src/path_searching` | `planning_map_view`：机体外廓查询；`astar`：碰撞段路径搜索 |
@@ -191,8 +229,11 @@ RealSense 保存为 `rgbd/D435i.yaml`。运行目录根部另有通用备份 `ca
 
 ```mermaid
 flowchart TD
-  Sensor[D435i / RGB-D回放] --> SLAM[ORB-SLAM3独立核心与orb_bridge]
-  SLAM --> Input[sensor_io / MappingWorker]
+  Sensor[Orbbec / D435i / RGB-D 回放] --> SLAM[ORB-SLAM3]
+  SLAM --> Adapter[orb_adapter / OrbAdapter]
+  Adapter --> Odometry[机体状态缓存]
+  Odometry --> Input[sensor_io / MappingWorker]
+  Sensor -->|深度图与测量时间| Input
   Input --> Map[plan_env / MapReader只读快照]
   Map --> Search[path_searching]
   Math[bspline + planner_common] --> Search
@@ -202,7 +243,8 @@ flowchart TD
   Manage --> Output[apps/support / 历史轨迹与数值图层]
   Map --> Display[visualization / 原显示线程]
   Output --> Display
-  Input --> Display
+  Adapter -->|相机位姿| Display
+  Adapter -->|相机位姿与可选机体状态| Manage
 ```
 
 只有建图端写概率地图；A*、优化及同轮验证共享一个只读快照。求解后释放旧快照，在最新地图上复核，显示接收数值图层。目录调整不改变该共享机制、严格Free策略、机体外廓或地图时效判据。
@@ -243,3 +285,5 @@ EGO_TEST_DESKTOP=1 DISPLAY=:0 ctest --test-dir build/release --output-on-failure
 规划配置使用 `max_velocity` 同时控制参考时间、初始 B 样条间隔和逐轴速度限制；`nominal_speed` 已移除，旧配置必须删除该字段。`max_acceleration` 控制时间估计和逐轴加速度上限，`feasibility_tolerance` 默认 0.05。
 
 全局参考按原版首末段各乘 2；局部种子采用原版多项式时间估计及 `1.2*control_point_spacing/max_velocity` 初始间隔，再自适应采样。超限后按原版做一次节点加时、重采样、带边界导数参数化和 refine；refine 后保留几何检查，不重复硬验动力学或继续加时。端点最小二乘误差及三维速度上界只记录，不作为额外拒绝条件。逐轴限速允许斜向合速度超过 `max_velocity`，设定上限也不保证短距离巡航达到该值。
+
+手动启动（`--hand`、终端/GUI 的 p）和原版式悬停急停、低速恢复流程继续沿用。

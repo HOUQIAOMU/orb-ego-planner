@@ -1,3 +1,4 @@
+#include "odometry_frame.h"
 #include <ego_occupancy/display.h>
 
 #include <unistd.h>
@@ -56,7 +57,7 @@ int main(int argc, char** argv) {
     mapper.reset({pose.session, pose.map_token, pose.revision}, Vec3::Zero());
     OccupancyDisplay display(mapper.reader(), camera, image_path, 10);
     display.publishCurrentFrame(cv::Mat(480, 640, CV_8UC3, cv::Scalar(50, 100, 200)),
-                                pose, 1, Clock::now(), true);
+                                ego_planner::app::toCameraPose(pose), 1, Clock::now(), true);
 
     for (int i = 0; i < 3; ++i) {
       RayObservation observation;

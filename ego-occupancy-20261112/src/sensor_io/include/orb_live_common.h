@@ -12,7 +12,7 @@
 
 namespace orb_live {
 
-inline constexpr std::uint64_t kMaxRgbdPairSkewUs = 20'000;
+inline constexpr std::uint64_t kMaxRgbdPairSkewUs = 30'000;
 // Allow roundoff when subtracting timestamps represented as double seconds.
 inline constexpr double kMaxRgbdPairSkewSec = kMaxRgbdPairSkewUs * 1e-6 + 1e-8;
 

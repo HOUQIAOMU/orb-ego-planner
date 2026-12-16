@@ -7,7 +7,7 @@
 #include <fstream>
 
 #include "planning_io.h"
-#include "pose_bridge.h"
+#include <ego_occupancy/camera_pose.h>
 
 namespace ego_planner::app {
 /// 装配运行时、历史文件与显示图层；不修改占据概率或相机线程。
@@ -16,11 +16,11 @@ class OnlinePlanningSession {
   OnlinePlanningSession(ego_occupancy::MapReader reader, PlanningConfig config,
                         const std::filesystem::path& directory, double start_m, double goal_m,
                         bool odometry_start = false,
-                        std::optional<MissionConfig> mission = std::nullopt);
+                        std::optional<MissionConfig> mission = std::nullopt, bool hand = false);
   ~OnlinePlanningSession();
-  void update(const ego_pose_bridge::Record& pose, std::uint64_t capture_id,
+  void update(const ego_occupancy::CameraPose& pose, std::uint64_t capture_id,
               Clock::time_point received, bool verified,
-              const std::optional<ego_odometry::OdometryState>& odometry = std::nullopt);
+              const std::optional<ego_odometry::TrackedOdometry>& odometry = std::nullopt);
   bool trigger();
   void clear();
   ego_occupancy::PlanningLayer layer() const;

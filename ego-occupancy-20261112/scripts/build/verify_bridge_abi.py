@@ -6,7 +6,7 @@ import argparse,hashlib,json,subprocess,tempfile
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--ego-root',type=Path,default=Path(__file__).resolve().parents[2]);a=p.parse_args();r=a.ego_root.resolve()
-    m=json.loads((r/'core/build-manifest.json').read_text());original=r/'core/provenance/original/pose_bridge.h';current=r/'src/orb_bridge/include/pose_bridge.h';probe=r/'scripts/build/bridge_abi_probe.cpp'
+    m=json.loads((r/'core/build-manifest.json').read_text());original=r/'core/provenance/original/pose_bridge.h';current=r/'src/orb_adapter/include/pose_bridge.h';probe=r/'scripts/build/bridge_abi_probe.cpp'
     if sha(original)!=m['bridge_header_sha256']:raise RuntimeError('Original ABI reference does not match historical manifest')
     outputs=[]
     with tempfile.TemporaryDirectory(prefix='ego-bridge-abi-') as tmp:

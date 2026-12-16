@@ -3,6 +3,7 @@
 #include "capture_backend.h"
 #include "live_dispatch.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -113,6 +114,8 @@ struct LiveSource::Impl {
                                            ? orb_live::kMaxRgbdPairSkewSec
                                            : 0.010;
       orb_live::TimestampGuard timestamps(max_pair_skew_sec);
+      // 同一设备的两个流共用偏移，保留测量时间差。首次接收时对齐主机单调时钟。
+      std::optional<double> clock_offset_sec;
       int warmup = options.warmup;
       std::uint64_t previous_color = 0;
       std::uint64_t previous_depth = 0;
@@ -168,8 +171,12 @@ struct LiveSource::Impl {
         auto frame = std::make_shared<orb_live::RGBDFrame>();
         backend->copyImages(*frame);
         frame->index = captured++;
-        frame->color_sec = color_timestamp;
-        frame->depth_sec = depth_timestamp;
+        if (!clock_offset_sec) {
+          const double host_sec = std::chrono::duration<double>(received.time_since_epoch()).count();
+          clock_offset_sec = host_sec - std::max(color_timestamp, depth_timestamp);
+        }
+        frame->color_sec = color_timestamp + *clock_offset_sec;
+        frame->depth_sec = depth_timestamp + *clock_offset_sec;
         frame->color_number = color_number;
         frame->depth_number = depth_number;
         frame->color_domain = color_domain;

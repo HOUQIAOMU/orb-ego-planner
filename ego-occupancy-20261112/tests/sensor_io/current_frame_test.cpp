@@ -1,3 +1,4 @@
+#include "odometry_frame.h"
 #include <ego_occupancy/current_frame.h>
 
 #include <chrono>
@@ -37,7 +38,7 @@ int main() {
     CurrentFrameBuffer frames(camera);
     cv::Mat storage(2, 8, CV_8UC3, cv::Scalar(11, 22, 33));
     auto roi = storage(cv::Rect(1, 0, 4, 2));
-    frames.publish(roi, record, 7, received, true);
+    frames.publish(roi, ego_planner::app::toCameraPose(record), 7, received, true);
     auto first = frames.latest();
     roi.setTo(cv::Scalar(1, 2, 3));
     CHECK(first && first->capture_index == 7 && first->bgr.isContinuous());
@@ -81,17 +82,17 @@ int main() {
     CHECK(!cameraPoseForMap(*first, *snapshot, reset, received, 0.5));
 
     auto wrong = *first;
-    ++wrong.pose.map_token;
+    ++wrong.pose.source.map;
     CHECK(!cameraPoseForMap(wrong, *snapshot, status, received, 0.5));
 
     // Simulate a frame arriving while the renderer prepares voxel geometry.
     // The sample must obtain its clock after obtaining that published frame.
-    frames.publish(roi, record, 8, Clock::now(), true);
+    frames.publish(roi, ego_planner::app::toCameraPose(record), 8, Clock::now(), true);
     const auto sample = frames.sample();
     CHECK(sample.frame && sample.sampled_at >= sample.frame->received);
     CHECK(cameraPoseForMap(*sample.frame, *snapshot, status, sample.sampled_at, 0.5));
 
-    frames.publish(roi, record, 8, Clock::now() - std::chrono::seconds(1), true);
+    frames.publish(roi, ego_planner::app::toCameraPose(record), 8, Clock::now() - std::chrono::seconds(1), true);
     const auto expired = frames.sample();
     CHECK(!cameraPoseForMap(*expired.frame, *snapshot, status, expired.sampled_at, 0.5));
 
@@ -99,7 +100,7 @@ int main() {
     record.valid = false;
     record.tracking_state = 3;
     cv::Mat lost(2, 4, CV_8UC3, cv::Scalar(80, 90, 100));
-    frames.publish(lost, record, 8, received, false);
+    frames.publish(lost, ego_planner::app::toCameraPose(record), 8, received, false);
     auto second = frames.latest();
     CHECK(second->capture_index == 8 &&
           second->bgr.at<cv::Vec3b>(0, 0) == cv::Vec3b(80, 90, 100));
@@ -109,7 +110,7 @@ int main() {
 
     bool rejected = false;
     try {
-      frames.publish(cv::Mat(1, 4, CV_8UC3), record, 9, received, false);
+      frames.publish(cv::Mat(1, 4, CV_8UC3), ego_planner::app::toCameraPose(record), 9, received, false);
     } catch (const std::invalid_argument&) {
       rejected = true;
     }

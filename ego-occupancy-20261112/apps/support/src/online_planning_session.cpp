@@ -228,7 +228,7 @@ std::vector<Vec3> Sample(const Bspline& curve) {
 OnlinePlanningSession::OnlinePlanningSession(ego_occupancy::MapReader reader, PlanningConfig config,
                                              const std::filesystem::path& directory, double start,
                                              double goal, bool odometry_start,
-                                             std::optional<MissionConfig> mission)
+                                             std::optional<MissionConfig> mission, bool hand)
     : config_(std::move(config)),
       directory_(directory),
       start_m_(start),
@@ -253,6 +253,7 @@ OnlinePlanningSession::OnlinePlanningSession(ego_occupancy::MapReader reader, Pl
     ReplanParameters parameters{mission->planning_horizon_m, mission->replan_distance_m,
                                 mission->no_replan_distance_m};
     ReplanRuntimeOptions runtime_options;
+    runtime_options.auto_start = !hand;
     runtime_options.emergency_time_s = mission->emergency_time_s;
     replan_runtime_ = std::make_unique<EGOReplanFSM>(
         std::move(reader), config_,
@@ -269,9 +270,9 @@ OnlinePlanningSession::~OnlinePlanningSession() {
   stop();
 }
 
-void OnlinePlanningSession::update(const ego_pose_bridge::Record& pose, std::uint64_t id,
+void OnlinePlanningSession::update(const ego_occupancy::CameraPose& pose, std::uint64_t id,
                                    Clock::time_point received, bool bound,
-                                   const std::optional<ego_odometry::OdometryState>& odometry) {
+                                   const std::optional<ego_odometry::TrackedOdometry>& odometry) {
   auto state = cameraState(pose, id, received, bound);
   state.odometry = odometry;
   if (replan_runtime_) {
@@ -283,7 +284,7 @@ void OnlinePlanningSession::update(const ego_pose_bridge::Record& pose, std::uin
 
 bool OnlinePlanningSession::trigger() {
   if (mission_mode_) {
-    return false;
+    return replan_runtime_->trigger();
   }
   if (!odometry_start_) {
     return runtime_->triggerProbe(start_m_, goal_m_);

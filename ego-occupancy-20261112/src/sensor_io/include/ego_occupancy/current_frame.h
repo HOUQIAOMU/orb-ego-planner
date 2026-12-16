@@ -9,7 +9,7 @@
 #include <mutex>
 #include <optional>
 
-#include "pose_bridge.h"
+#include <ego_occupancy/camera_pose.h>
 #include <ego_occupancy/depth.h>
 
 namespace ego_occupancy {
@@ -18,7 +18,7 @@ struct CurrentFrame {
   /// Owned BGR image. It is immutable after publication and never aliases a
   /// capture buffer.
   cv::Mat bgr;
-  ego_pose_bridge::Record pose;
+  CameraPose pose;
   std::uint64_t capture_index = 0;
   TimePoint received{};
   bool pose_verified = false;
@@ -34,7 +34,7 @@ class CurrentFrameBuffer {
   explicit CurrentFrameBuffer(const CameraModel& camera);
 
   void publish(const cv::Mat& bgr,
-               const ego_pose_bridge::Record& pose,
+               const CameraPose& pose,
                std::uint64_t capture_index,
                TimePoint received,
                bool verified);

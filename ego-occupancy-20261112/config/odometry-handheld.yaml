@@ -2,6 +2,7 @@
 # Replay example. Set the speed bound and T_C_B for the actual platform before flight.
 max_plausible_speed_mps: 4.0
 filter_time_constant_sec: 0.1
+max_interpolation_gap_sec: 0.05  # 建图插值允许的相邻位姿间隔，单位秒
 max_sample_gap_sec: 0.5
 roll_deg: 0.0
 pitch_deg: 0.0

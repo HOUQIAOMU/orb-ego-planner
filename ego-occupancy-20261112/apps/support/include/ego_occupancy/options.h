@@ -14,6 +14,7 @@ struct Options {
   std::filesystem::path mission_config;
   std::filesystem::path odometry_config;
   bool odometry_start = false;
+  bool hand = false;  // 首次任务等待 p/Plan P；默认自动启动。
   double probe_start_m = 0.5;
   double probe_goal_m = 0.9;
   std::filesystem::path vocabulary;

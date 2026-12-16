@@ -12,12 +12,7 @@ if(EGO_BUILD_PLANNER)
 endif()
 if(EGO_BUILD_ORB)
   add_executable(ego-rgbd-map rgbd_map.cpp)
-  target_compile_definitions(ego-rgbd-map PRIVATE COMPILEDWITHC11 ELPP_NO_DEFAULT_LOG_FILE)
-  target_include_directories(ego-rgbd-map PRIVATE
-    "${ORB_SLAM3_ROOT}" "${ORB_SLAM3_ROOT}/include"
-    "${ORB_SLAM3_ROOT}/include/CameraModels" "${ORB_SLAM3_ROOT}/Thirdparty/Sophus"
-    ${Pangolin_INCLUDE_DIRS})
-  target_link_libraries(ego-rgbd-map PRIVATE ego_camera_live ego_mapping_options ego_odometry_app "${EGO_ORB_CORE}" ${Pangolin_LIBRARIES})
+  target_link_libraries(ego-rgbd-map PRIVATE ego_camera_live ego_mapping_options ego_orb_adapter)
   get_filename_component(EGO_CORE_DIR "${EGO_ORB_CORE}" DIRECTORY)
   set_target_properties(ego-rgbd-map PROPERTIES BUILD_RPATH
     "${EGO_CORE_DIR};${CMAKE_LIBRARY_OUTPUT_DIRECTORY};${ORB_SLAM3_ROOT}/Thirdparty/DBoW2/lib;${ORB_SLAM3_ROOT}/Thirdparty/g2o/lib")

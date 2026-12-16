@@ -91,6 +91,8 @@ void RecordingFailureKeepsCameraLive(const fs::path& root) {
   available = 1;
   orb_live::FramePtr frame;
   CHECK(source.next(frame, 1s) && frame->index == 0);
+  const double received = std::chrono::duration<double>(frame->received.time_since_epoch()).count();
+  CHECK(frame->color_sec == received && frame->depth_sec == frame->color_sec);
   WaitFor([&] { return source.stats().recorded == 1; });
 
   // A directory at the second depth filename forces a pair commit failure.

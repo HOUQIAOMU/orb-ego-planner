@@ -1,102 +1,91 @@
 #include <ego_odometry/odometry.h>
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <stdexcept>
-#include <utility>
 
 namespace ego_odometry {
-namespace {
 
-bool IsRigidTransform(const Eigen::Isometry3d& transform) {
-  constexpr double tolerance = 1e-3;
-  const Eigen::Matrix3d rotation = transform.linear();
-  return transform.matrix().allFinite() &&
-         transform.matrix().row(3).isApprox(Eigen::RowVector4d(0, 0, 0, 1), tolerance) &&
-         (rotation.transpose() * rotation).isApprox(Eigen::Matrix3d::Identity(), tolerance) &&
-         std::abs(rotation.determinant() - 1.0) <= tolerance;
-}
-
-bool PositiveFinite(double value) {
-  return std::isfinite(value) && value > 0.0;
-}
-
-}  // namespace
-
-OdometryEstimator::OdometryEstimator(OdometryConfig config) : config_(std::move(config)) {
-  if (!IsRigidTransform(config_.T_C_B)) {
-    throw std::invalid_argument("T_C_B must be a finite rigid transform");
-  }
-  if (!PositiveFinite(config_.filter_time_constant_sec) ||
-      !PositiveFinite(config_.max_sample_gap_sec) ||
-      !PositiveFinite(config_.max_plausible_speed_mps)) {
-    throw std::invalid_argument(
-        "odometry time constant, sample gap and speed bound must be positive and finite");
+Odometry::Odometry(double max_interpolation_gap_sec) : max_gap_sec_(max_interpolation_gap_sec) {
+  if (!std::isfinite(max_gap_sec_) || max_gap_sec_ <= 0) {
+    throw std::invalid_argument("max_interpolation_gap_sec must be positive and finite");
   }
 }
 
-OdometryState OdometryEstimator::update(const PoseObservation& observation) {
-  OdometryState state;
-  state.source = observation.source;
-  state.state_id = observation.state_id;
-  state.capture_sec = observation.capture_sec;
-  state.received = observation.received;
-
-  if (!observation.valid || !IsRigidTransform(observation.T_W_C)) {
-    return last_.emplace(state);
+void Odometry::update(const OdometryState& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!std::isfinite(state.capture_sec)) {
+    return;
   }
-  if (!std::isfinite(observation.capture_sec)) {
-    state.status = OdometryStatus::TimestampDiscontinuity;
-    return last_.emplace(state);
-  }
-
-  const bool same_source = last_ && state.source == last_->source;
-  if (same_source && state.capture_sec == last_->capture_sec) {
-    return *last_;  // A duplicate must not refresh the state or seed a new estimate.
-  }
-  const bool have_baseline = same_source && last_->pose_valid;
-  if (have_baseline) {
-    state.dt_sec = state.capture_sec - last_->capture_sec;
-    if (!PositiveFinite(state.dt_sec)) {
-      state.status = OdometryStatus::TimestampDiscontinuity;
-      return last_.emplace(state);
+  if (!history_.empty()) {
+    const auto& last = history_.back();
+    if (state.world_id < last.world_id ||
+        (state.world_id == last.world_id && state.capture_sec <= last.capture_sec)) {
+      return;
+    }
+    if (state.world_id != last.world_id) {
+      history_.clear();
     }
   }
-
-  const Eigen::Isometry3d T_W_B = observation.T_W_C * config_.T_C_B;
-  if (!T_W_B.matrix().allFinite()) {
-    return last_.emplace(state);
+  // 失效帧也入队，用来阻止跨越定位丢失区间的插值。
+  if (history_.size() == kCapacity) {
+    history_.pop_front();
   }
+  history_.push_back(state);
+}
+
+bool Odometry::getLatestState(OdometryState& state) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (history_.empty()) {
+    return false;
+  }
+  state = history_.back();
+  return true;
+}
+
+bool Odometry::getStateAt(double timestamp, OdometryState& state) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto next = std::lower_bound(history_.begin(), history_.end(), timestamp,
+                                     [](const OdometryState& sample, double time) {
+                                       return sample.capture_sec < time;
+                                     });
+  if (next == history_.end() || !next->pose_valid) {
+    return false;
+  }
+  if (next->capture_sec == timestamp) {
+    state = *next;
+    return true;
+  }
+  if (next == history_.begin()) {
+    return false;
+  }
+
+  const auto& prev = *std::prev(next);
+  const double dt = next->capture_sec - prev.capture_sec;
+  // 在同一时间轴上比较端点，避免恰好 50 ms 的差值受减法舍入影响。
+  if (!prev.pose_valid || next->capture_sec > prev.capture_sec + max_gap_sec_) {
+    return false;
+  }
+
+  const double t = (timestamp - prev.capture_sec) / dt;
+  state.world_id = prev.world_id;
+  state.capture_sec = timestamp;
+  state.position_w_m = (1 - t) * prev.position_w_m + t * next->position_w_m;
+  state.orientation_w_body = prev.orientation_w_body.slerp(t, next->orientation_w_body);
   state.pose_valid = true;
-  state.position_w_m = T_W_B.translation();
-  state.orientation_w_body = Eigen::Quaterniond(T_W_B.linear()).normalized();
+  state.velocity_valid = prev.velocity_valid && next->velocity_valid;
+  if (state.velocity_valid) {
+    state.velocity_w_mps = (1 - t) * prev.velocity_w_mps + t * next->velocity_w_mps;
+  } else {
+    state.velocity_w_mps.setZero();
+  }
+  return true;
+}
 
-  if (!have_baseline) {
-    state.status = last_ && last_->pose_valid ? OdometryStatus::SourceChanged
-                                             : OdometryStatus::AwaitingVelocity;
-    return last_.emplace(state);
-  }
-  if (state.dt_sec > config_.max_sample_gap_sec) {
-    state.status = OdometryStatus::SampleGap;
-    return last_.emplace(state);
-  }
-
-  const Eigen::Vector3d raw_velocity = (state.position_w_m - last_->position_w_m) / state.dt_sec;
-  const double raw_speed = raw_velocity.stableNorm();
-  state.raw_speed_mps = raw_speed;
-  if (!std::isfinite(raw_speed) || raw_speed > config_.max_plausible_speed_mps) {
-    state.pose_valid = false;
-    state.status = OdometryStatus::PoseJump;
-    return last_.emplace(state);
-  }
-
-  state.velocity_w_mps = raw_velocity;
-  if (last_->velocity_valid) {
-    const double alpha = -std::expm1(-state.dt_sec / config_.filter_time_constant_sec);
-    state.velocity_w_mps = (1.0 - alpha) * last_->velocity_w_mps + alpha * raw_velocity;
-  }
-  state.velocity_valid = true;
-  state.status = OdometryStatus::Ready;
-  return last_.emplace(state);
+void Odometry::reset() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  history_.clear();
 }
 
 }  // namespace ego_odometry

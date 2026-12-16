@@ -1,3 +1,4 @@
+#include "odometry_frame.h"
 #include <ego_occupancy/display.h>
 
 #include <unistd.h>
@@ -86,7 +87,7 @@ int main() {
     }
     OccupancyDisplay display(mapper.reader(), camera, screenshot, 1.0);
     display.publishCurrentFrame(cv::Mat(480, 640, CV_8UC3, cv::Scalar(50, 100, 200)),
-                                pose, 1, Clock::now(), true);
+                                ego_planner::app::toCameraPose(pose), 1, Clock::now(), true);
     const auto deadline = Clock::now() + std::chrono::seconds(5);
     cv::Point point(-1, -1);
     bool gray_after_expiry = false;

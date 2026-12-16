@@ -92,7 +92,7 @@ printf 'DATA_DIR=%s\nRUN_DIR=%s\n' "$output" "$run_dir"
 printf '%q ' "$binary" "${args[@]}" > "$run_dir/command.txt"
 printf '\n' >> "$run_dir/command.txt"
 set +e
-"$binary" "${args[@]}" 2>&1 | tee "$run_dir/run.log"
+"$binary" "${args[@]}" 2>&1 | tee -i "$run_dir/run.log"
 code=${PIPESTATUS[0]}
 printf '%s\n' "$code" > "$run_dir/exit-code.txt"
 exit "$code"

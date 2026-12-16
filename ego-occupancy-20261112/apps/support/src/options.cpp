@@ -11,7 +11,7 @@ std::string usage() {
          "--output NEW_DIR (--dataset DATA_DIR | --live --lock-root DIR) [--check] "
          "[--no-viewer] [--max-frames N] [--max-seconds S] [--stride N] "
          "[--odometry-config YAML] [--planning-config YAML --plan-start static|odometry "
-         "--probe-start-m M --probe-goal-m M] [--mission-config YAML] [--mapping-hz HZ] [--warmup "
+         "--probe-start-m M --probe-goal-m M] [--mission-config YAML] [--hand] [--mapping-hz HZ] [--warmup "
          "N] [--record-hz HZ (live; 0 disables recording)] [--camera-backend realsense|orbbec] [--orbbec-timing] [--serial SERIAL] [--display-color depth|axis|flat]";
 }
 
@@ -46,6 +46,8 @@ Options parseOptions(const std::vector<std::string>& arguments) {
 
     if (argument == "--live") {
       options.live = true;
+    } else if (argument == "--hand") {
+      options.hand = true;
     } else if (argument == "--check") {
       options.check = true;
     } else if (argument == "--orbbec-timing") {
@@ -142,6 +144,8 @@ Options parseOptions(const std::vector<std::string>& arguments) {
       throw std::invalid_argument("--mission-config requires an odometry start");
     options.odometry_start = true;
   }
+  if (options.hand && options.planning_config.empty())
+    throw std::invalid_argument("--hand requires --planning-config");
   if (options.odometry_start && (options.odometry_config.empty() || options.planning_config.empty()))
     throw std::invalid_argument("--plan-start odometry requires --odometry-config and --planning-config");
 
