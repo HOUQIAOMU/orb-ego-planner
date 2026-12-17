@@ -1,7 +1,7 @@
 #include "orb_adapter.h"
 
 #include "orb_mapping_input.h"
-#include "orb_rgbd_recording.h"
+#include "rgbd_frame.h"
 #include "System.h"
 
 #include <unistd.h>
@@ -92,7 +92,7 @@ struct OrbAdapter::Impl {
   std::ofstream tracking;
   std::ofstream odometry_log;
 
-  void writeLogs(const orb_live::RGBDFrame& frame, const ego_pose_bridge::Record& record,
+  void writeLogs(const ego_camera::RGBDFrame& frame, const ego_pose_bridge::Record& record,
                  const TrackingFrame& tracked, bool bound, bool live,
                  Clock::time_point before, Clock::time_point after);
 };
@@ -135,7 +135,7 @@ void OrbAdapter::start(const fs::path& vocabulary, const fs::path& camera, const
   }
 }
 
-OrbResult OrbAdapter::track(const orb_live::RGBDFrame& frame, bool live) {
+OrbResult OrbAdapter::track(const ego_camera::RGBDFrame& frame, bool live) {
   const auto before = Clock::now();
   impl_->slam->TrackRGBD(frame.color, frame.depth, frame.color_sec);
   const auto after = Clock::now();
@@ -148,13 +148,12 @@ OrbResult OrbAdapter::track(const orb_live::RGBDFrame& frame, bool live) {
     tracked.verified = record.captured && record.timestamp_sec == frame.color_sec &&
                        ego_pose_bridge::IsCurrent(record);
   }
-  const auto world = impl_->mapping_input->update(tracked, frame.color_sec);
-  const bool bound = world.has_value();
+  const bool bound = impl_->mapping_input->update(tracked, frame.color_sec);
   impl_->writeLogs(frame, record, tracked, bound, live, before, after);
-  return {toCameraPose(tracked.pose), std::move(tracked.odometry), world, record.tracking_state};
+  return {toCameraPose(tracked.pose), std::move(tracked.odometry), bound, record.tracking_state};
 }
 
-void OrbAdapter::Impl::writeLogs(const orb_live::RGBDFrame& frame,
+void OrbAdapter::Impl::writeLogs(const ego_camera::RGBDFrame& frame,
                                  const ego_pose_bridge::Record& record,
                                  const TrackingFrame& tracked, bool bound, bool live,
                                  Clock::time_point before, Clock::time_point after) {

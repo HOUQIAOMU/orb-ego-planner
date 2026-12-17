@@ -17,4 +17,7 @@ void exportPly(const MapSnapshot& snapshot,
                const std::filesystem::path& path,
                bool inflated = false);
 
+// 导出最终快照及占据、膨胀点云，并校验快照可以重新加载。
+void saveMapResults(const MapSnapshot& snapshot, const std::filesystem::path& directory);
+
 }  // namespace ego_occupancy

@@ -14,7 +14,7 @@ struct CaptureMetadata {
   std::uint64_t depth_number;
   int color_domain;
   int depth_domain;
-  TimePoint received;
+  ego_camera::SteadyClock::time_point received;
 };
 
 class CaptureBackend {
@@ -25,11 +25,11 @@ class CaptureBackend {
   virtual std::optional<CaptureMetadata> read(int timeout_ms) = 0;
   virtual std::string frameTimeoutDetails() const { return {}; }
   // Called after synchronization and warm-up checks, while the SDK frames are still alive.
-  virtual void copyImages(orb_live::RGBDFrame& output) = 0;
+  virtual void copyImages(ego_camera::RGBDFrame& output) = 0;
   virtual void stop() = 0;
 };
 
-std::unique_ptr<CaptureBackend> openRealSense(const Options&, const CameraModel&, int fps);
-std::unique_ptr<CaptureBackend> openOrbbec(const Options&, const CameraModel&, int fps);
+std::unique_ptr<CaptureBackend> openRealSense(const CameraOptions&, const CameraModel&, int fps);
+std::unique_ptr<CaptureBackend> openOrbbec(const CameraOptions&, const CameraModel&, int fps);
 
 }  // namespace ego_occupancy

@@ -1,51 +1,33 @@
-/*
-核心工作是取一对 RGB-D 图像，让 ORB-SLAM3 计算这帧的位姿，
-把机体状态写入里程计缓存，建图线程再按深度图时间独立查询位姿。
-它还负责启动、限频、统计、规划和显示的接线，以及退出时保存地图。
-*/
+// 应用入口负责模块装配、逐帧分发和有序退出。
+#include "live_dispatch.h"
+#include "live_source.h"
+#include "run_config.h"
+#include "run_output.h"
 
 #include <ego_occupancy/io.h>
-#include <ego_occupancy/options.h>
 #include <ego_occupancy/worker.h>
-#include <ego_odometry/odometry.h>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/resource.h>
-#include <unistd.h>
 
 #include <atomic>
-#include <cmath>
+#include <chrono>
 #include <csignal>
-#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <limits>
 #include <memory>
-#include <opencv2/imgcodecs.hpp>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef EGO_HAS_PLANNER
 #include "online_planning_session.h"
 #include <ego_occupancy/terminal_plan_input.h>
-#include "planning_io.h"
 #endif
-
 #ifdef EGO_HAS_DISPLAY
 #include <ego_occupancy/display.h>
 #endif
 
-#include "live_dispatch.h"
-#include "live_source.h"
-#include "orb_adapter.h"
-#include "orb_live_common.h"
-
-namespace fs = std::filesystem;
 using namespace ego_occupancy;
 
 namespace {
@@ -57,222 +39,19 @@ void SignalHandler(int) {
   g_interrupted = 1;
 }
 
-struct Input {
-  double color_sec = 0.0;
-  double depth_sec = 0.0;
-  fs::path color;
-  fs::path depth;
-};
-
-// 将回放文件限制在数据集目录内，拒绝绝对路径和目录逃逸。
-fs::path ContainedPath(const fs::path& root, const std::string& name) {
-  fs::path path(name);
-  if (path.is_absolute()) {
-    throw std::invalid_argument("absolute sequence image path rejected");
-  }
-
-  path = fs::canonical(root / path);
-  const auto relative = path.lexically_relative(root);
-  if (relative.empty() || *relative.begin() == ".." || !fs::is_regular_file(path)) {
-    throw std::invalid_argument("sequence path escapes data directory");
-  }
-  return path;
-}
-
-// 读取并校验 RGB-D 配对列表、路径与图像格式，供预检和回放共用。
-std::vector<Input> LoadSequence(const Options& options, const CameraModel& camera) {
-  const auto root = fs::canonical(options.dataset);
-  std::ifstream file(root / "associations.txt");
-  if (!file) {
-    throw std::invalid_argument("missing associations.txt");
-  }
-
-  std::vector<Input> inputs;
-  std::string line;
-  double previous_color = -1.0;
-  double previous_depth = -1.0;
-  while (std::getline(file, line)) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) {
-      line.erase(comment);
-    }
-    if (line.find_first_not_of(" \t\r") == std::string::npos) {
-      continue;
-    }
-
-    Input input;
-    std::string color_name;
-    std::string depth_name;
-    std::string extra;
-    std::istringstream stream(line);
-    if (!(stream >> input.color_sec >> color_name >> input.depth_sec >> depth_name) ||
-        (stream >> extra) || !std::isfinite(input.color_sec) || !std::isfinite(input.depth_sec) ||
-        input.color_sec <= previous_color || input.depth_sec <= previous_depth ||
-        std::abs(input.color_sec - input.depth_sec) > orb_live::kMaxRgbdPairSkewSec) {
-      throw std::invalid_argument("invalid/unpaired/nonmonotonic RGB-D association");
-    }
-
-    input.color = ContainedPath(root, color_name);
-    input.depth = ContainedPath(root, depth_name);
-    inputs.push_back(input);
-    previous_color = input.color_sec;
-    previous_depth = input.depth_sec;
-  }
-
-  if (inputs.size() < 2) {
-    throw std::invalid_argument("at least two RGB-D pairs required");
-  }
-
-  const auto color = cv::imread(inputs[0].color.string(), cv::IMREAD_UNCHANGED);
-  const auto depth = cv::imread(inputs[0].depth.string(), cv::IMREAD_UNCHANGED);
-  if (color.type() != CV_8UC3 || depth.type() != CV_16UC1 ||
-      color.size() != cv::Size(camera.width, camera.height) || depth.size() != color.size()) {
-    throw std::invalid_argument("sequence images differ from BGR8/aligned Z16 calibration");
-  }
-  return inputs;
-}
-
-class CameraLock {
- public:
-  // 以非阻塞进程锁占用指定相机，避免多个应用同时打开同一设备。
-  explicit CameraLock(const fs::path& root, CameraBackend backend) {
-    try {
-      const char* camera_lock =
-          backend == CameraBackend::Orbbec ? ".orbbec-capture.lock" : ".d435i-capture.lock";
-      for (const char* name : {camera_lock, ".orb-realtime.lock"}) {
-        const auto path = root / name;
-        const int descriptor = open(path.c_str(), O_CREAT | O_RDWR, 0600);
-        if (descriptor < 0) {
-          throw std::runtime_error("cannot open camera lock: " + path.string());
-        }
-        descriptors_.push_back(descriptor);
-        if (flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
-          throw std::runtime_error("camera or SLAM already in use: " + path.string());
-        }
-      }
-    } catch (...) {
-      for (const int descriptor : descriptors_) {
-        close(descriptor);
-      }
-      throw;
-    }
-  }
-
-  // 释放文件锁句柄，作用域退出后其他进程可重新使用相机。
-  ~CameraLock() {
-    for (const int descriptor : descriptors_) {
-      close(descriptor);
-    }
-  }
-
-  CameraLock(const CameraLock&) = delete;
-  CameraLock& operator=(const CameraLock&) = delete;
-
- private:
-  std::vector<int> descriptors_;
-};
-
-// 组织预检、模块装配、逐帧跟踪与建图提交，最后有序停止并保存运行产物。
 int Run(int argc, char** argv) {
-  std::vector<std::string> arguments;
-  for (int i = 1; i < argc; ++i) {
-    arguments.emplace_back(argv[i]);
-  }
-
   Options options;
-  std::unique_ptr<ego_planner::app::OrbAdapter> configured_orb;
-  double interpolation_gap_sec = ego_odometry::Odometry::kDefaultMaxInterpolationGapSec;
-  CameraModel camera;
-  Config config;
-  std::vector<Input> inputs;
-  int fps = 0;
-#ifdef EGO_HAS_PLANNER
-  std::optional<ego_planner::PlanningConfig> planning_config;
-  std::optional<ego_planner::app::MissionConfig> mission;
-#endif
-
-  // 输入预检完成后才创建输出目录、相机和后台模块。
+  RunConfig config;
   try {
-    options = parseOptions(arguments);
+    options = parseOptions(std::vector<std::string>(argv + 1, argv + argc));
     if (options.help) {
       std::cout << usage() << '\n';
       return 0;
     }
-
-    if (!fs::is_regular_file(options.vocabulary)) {
-      throw std::invalid_argument("vocabulary file missing");
-    }
-    if (fs::exists(options.output)) {
-      throw std::invalid_argument("output must be new; refusing overwrite");
-    }
-
-    camera = readCameraModel(options.camera.string(), options.stride);
-    config = readMapConfig(options.map_config.string());
-    // Validate dimensions/budget without allocating a full mapper during --check.
-    validateConfig(config);
-    cv::FileStorage odometry_config;
-    if (!options.odometry_config.empty()) {
-      if (!odometry_config.open(options.odometry_config.string(), cv::FileStorage::READ)) {
-        throw std::invalid_argument("cannot open odometry config");
-      }
-      // 插值间隔属于通用里程计，定位适配器只读取自己的标定和估速参数。
-      const auto gap = odometry_config["max_interpolation_gap_sec"];
-      if (!gap.empty()) {
-        interpolation_gap_sec = gap.real();
-        if ((!gap.isReal() && !gap.isInt()) || !std::isfinite(interpolation_gap_sec) ||
-            interpolation_gap_sec <= 0) {
-          throw std::invalid_argument("max_interpolation_gap_sec must be positive and finite");
-        }
-      }
-    }
-    configured_orb = std::make_unique<ego_planner::app::OrbAdapter>(odometry_config);
-
-    if (!options.live) {
-      inputs = LoadSequence(options, camera);
-    } else {
-      if (!liveBackendAvailable(options.camera_backend)) {
-        throw std::invalid_argument("selected live camera backend was not built");
-      }
-      cv::FileStorage storage(options.camera.string(), cv::FileStorage::READ);
-      const double rate = static_cast<double>(storage["Camera.fps"]);
-      if (!std::isfinite(rate) || rate < 1 || rate > 90 || std::floor(rate) != rate) {
-        throw std::invalid_argument("invalid Camera.fps");
-      }
-      fps = static_cast<int>(rate);
-      if (!fs::is_directory(options.lock_root)) {
-        throw std::invalid_argument("live lock root missing");
-      }
-    }
-
-#ifndef EGO_HAS_DISPLAY
-    if (options.viewer && !options.check) {
-      throw std::invalid_argument(
-          "build has no display; use --no-viewer or build EGO_BUILD_DISPLAY=ON");
-    }
-#endif
-
-#ifdef EGO_HAS_PLANNER
-    if (!options.planning_config.empty()) {
-      planning_config = ego_planner::app::loadPlanningConfig(options.planning_config);
-      // 碰撞余量由地图层唯一提供，规划视图不再重复按机体尺寸膨胀。
-      if ((config.inflation.array() < planning_config->half_extent.array()).any()) {
-        throw std::invalid_argument(
-            "map inflation_m must cover planning half_extent on every axis");
-      }
-    }
-    if (!options.mission_config.empty()) {
-      mission = ego_planner::app::loadMissionConfig(options.mission_config);
-      if (mission->frame_id != config.frame_id) {
-        throw std::invalid_argument("mission frame_id does not match map frame_id");
-      }
-    }
-#else
-    if (!options.planning_config.empty()) {
-      throw std::invalid_argument("build has no planner; use the online build entry");
-    }
-#endif
+    config = loadRunConfig(options);
     std::cout << "INPUT_VALIDATED mode=" << (options.live ? "live" : "replay")
-              << " pairs=" << inputs.size() << " resolution_m=" << config.resolution
+              << " pairs=" << (config.replay ? config.replay->size() : 0)
+              << " resolution_m=" << config.map.resolution
               << " stride=" << options.stride << " no_ROS no_IMU\n";
     if (options.check) {
       return 0;
@@ -282,34 +61,28 @@ int Run(int argc, char** argv) {
     return 2;
   }
 
-  std::unique_ptr<CameraLock> camera_lock;
+  // 仅实时模式占用相机和 ORB 进程锁，两个锁都在预检后申请。
+  std::optional<CaptureLock> camera_lock;
+  std::optional<CaptureLock> orb_lock;
   if (options.live) {
-    camera_lock = std::make_unique<CameraLock>(options.lock_root, options.camera_backend);
+    camera_lock.emplace(cameraLockPath(options.lock_root, options.camera_backend));
+    orb_lock.emplace(options.lock_root / ".orb-realtime.lock");
   }
+  prepareRunOutput(options);
 
-  fs::create_directories(options.output);
-  fs::copy_file(options.camera, options.output / "camera.yaml");
-  fs::copy_file(options.map_config, options.output / "map-config.yaml");
-  if (!options.odometry_config.empty()) {
-    fs::copy_file(options.odometry_config, options.output / "odometry-config.yaml");
-  }
+  ego_odometry::Odometry odometry(config.interpolation_gap_sec);
+  MappingWorker mapping(config.map, config.camera, odometry, config.orb->cameraToBody(),
+                        options.output / "mapping.csv", options.mapping_hz);
+  // 局部对象逆序析构，保证 ORB 回调先于建图线程和里程计注销。
+  auto orb = std::move(config.orb);
 
-  ego_odometry::Odometry odometry(interpolation_gap_sec);
-  MappingWorker mapping(config, camera, odometry, configured_orb->cameraToBody(),
-                        options.output / "mapping.csv");
-  // 先注销定位回调，再销毁它引用的建图线程和里程计。
-  auto orb = std::move(configured_orb);
 #ifdef EGO_HAS_PLANNER
   std::atomic<bool> planning_input_ready{false};
   std::unique_ptr<ego_planner::app::OnlinePlanningSession> planning;
-  if (planning_config) {
-    fs::copy_file(options.planning_config, options.output / "planning-config.yaml");
-    if (mission) {
-      fs::copy_file(options.mission_config, options.output / "mission-config.yaml");
-    }
+  if (config.planning) {
     planning = std::make_unique<ego_planner::app::OnlinePlanningSession>(
-        mapping.reader(), *planning_config, options.output / "planning", options.probe_start_m,
-        options.probe_goal_m, options.odometry_start, std::move(mission), options.hand);
+        mapping.reader(), *config.planning, options.output / "planning", options.probe_start_m,
+        options.probe_goal_m, options.odometry_start, std::move(config.mission), options.hand);
   }
 #endif
 
@@ -327,22 +100,24 @@ int Run(int argc, char** argv) {
     if (planning) {
       display_settings.planning_layer = [&planning] { return planning->layer(); };
       display_settings.trigger_planning = [&planning, &planning_input_ready] {
-        if (planning_input_ready.load()) planning->trigger();
+        if (planning_input_ready.load()) {
+          planning->trigger();
+        }
       };
       display_settings.clear_planning = [&planning] { planning->clear(); };
     }
 #endif
     display_settings.metrics_path = options.output / "display.csv";
-    display = std::make_unique<OccupancyDisplay>(mapping.reader(), camera,
+    display = std::make_unique<OccupancyDisplay>(mapping.reader(), config.camera,
                                                  options.output / "occupancy.png",
-                                                 config.max_age_sec, display_settings);
+                                                 config.map.max_age_sec, display_settings);
   }
 #endif
 
   orb->start(options.vocabulary, options.camera, options.output, odometry, mapping);
 
 #ifdef EGO_HAS_PLANNER
-  // ORB 完成配置/词典读取之后才接受手动输入；不阻塞 SLAM 或建图。
+  // ORB 完成配置和词典读取之后才接受手动输入。
   TerminalPlanInput plan_input(options.hand);
   planning_input_ready = true;
   if (options.hand) {
@@ -352,56 +127,42 @@ int Run(int argc, char** argv) {
   }
 #endif
 
+  const auto submitDepth = [&mapping](const ego_camera::RGBDFrame& frame) {
+    mapping.submit({frame.depth, frame.depth_sec, frame.index, frame.received});
+  };
   std::unique_ptr<LiveSource> live;
   if (options.live) {
-    live = std::make_unique<LiveSource>(options, camera, fps);
+    live = std::make_unique<LiveSource>(config.capture, config.camera, config.fps, submitDepth);
   }
 
-  std::uint64_t processed = 0;
-  std::uint64_t valid = 0;
-  std::uint64_t slam_stale_dropped = 0;
-  int tracking_state = -1;
-  std::uint64_t tracking_revision = 0;
-  std::uint64_t last_map_world = 0;
-  double last_map_time = -std::numeric_limits<double>::infinity();
-  const auto started = Clock::now();
-  auto last_progress = started;
+  RunReport report;
   std::string failure;
-
-  // 主循环周期性检查后台故障并汇总进度，错误交给统一退出路径处理。
-  const auto checkWorkersAndReport = [&](Clock::time_point now) {
+  const auto checkWorkersAndReport = [&] {
 #ifdef EGO_HAS_PLANNER
     if (planning) {
       const auto error = planning->error();
-      if (!error.empty())
+      if (!error.empty()) {
         throw std::runtime_error("online planning failed: " + error);
+      }
     }
 #endif
     const auto stats = mapping.stats();
-    if (!stats.error.empty())
+    if (!stats.error.empty()) {
       throw std::runtime_error(stats.error);
-    if (now - last_progress < std::chrono::seconds(1))
-      return;
-    const auto input = live ? live->stats() : LiveStats{};
-    std::cout << "MAP_PROGRESS processed=" << processed << " verified=" << valid
-              << " state=" << tracking_state << " revision=" << tracking_revision
-              << " fused=" << stats.fused << " rejected=" << stats.rejected
-              << " queue_drop=" << stats.dropped << " fuse_ms=" << stats.last_fuse_ms
-              << " inflate_ms=" << stats.last_inflate_ms << " age_ms=" << stats.last_age_ms
-              << " captured=" << input.captured << " recorded=" << input.recorded
-              << " record_queue_dropped=" << input.record_queue_dropped
-              << " slam_stale_dropped=" << slam_stale_dropped << '\n';
-    last_progress = now;
+    }
+    report.progress(stats, live.get());
   };
 
   std::cout << "MAPPING_READY mode=" << (options.live ? "live" : "replay")
-            << " output=" << fs::absolute(options.output)
+            << " output=" << std::filesystem::absolute(options.output)
             << "; Ctrl-C stops input and drains recording\n";
 
   try {
     while (!g_interrupted) {
 #ifdef EGO_HAS_PLANNER
-      if (planning && plan_input.pressed()) planning->trigger();
+      if (planning && plan_input.pressed()) {
+        planning->trigger();
+      }
 #endif
 #ifdef EGO_HAS_DISPLAY
       if (display && display->closed()) {
@@ -410,90 +171,59 @@ int Run(int argc, char** argv) {
 #endif
 
       if (options.max_seconds > 0 &&
-          std::chrono::duration<double>(Clock::now() - started).count() >= options.max_seconds) {
+          std::chrono::duration<double>(Clock::now() - report.started).count() >= options.max_seconds) {
         break;
       }
 
-      orb_live::FramePtr frame;
+      ego_camera::FramePtr frame;
       if (live) {
         if (!live->next(frame, std::chrono::milliseconds(100))) {
-          if (live->finished()) {
-            break;
-          }
-          checkWorkersAndReport(Clock::now());
+          if (live->finished()) break;
+          checkWorkersAndReport();
+          continue;
+        }
+        if (options.camera_backend == CameraBackend::Orbbec &&
+            !ego_camera::isFreshForTracking(*frame, Clock::now())) {
+          ++report.slam_stale_dropped;
+          checkWorkersAndReport();
           continue;
         }
       } else {
-        if (processed >= inputs.size() ||
-            (options.max_frames && processed >= static_cast<std::uint64_t>(options.max_frames))) {
-          break;
-        }
-
-        const auto& input = inputs[processed];
-        auto replay_frame = std::make_shared<orb_live::RGBDFrame>();
-        replay_frame->received = Clock::now();
-        replay_frame->index = processed;
-        replay_frame->color_sec = input.color_sec;
-        replay_frame->depth_sec = input.depth_sec;
-        replay_frame->color = cv::imread(input.color.string(), cv::IMREAD_UNCHANGED);
-        replay_frame->depth = cv::imread(input.depth.string(), cv::IMREAD_UNCHANGED);
-        frame = replay_frame;
+        frame = config.replay->next();
+        if (!frame) break;
+        submitDepth(*frame);
       }
 
-      if (frame->color.type() != CV_8UC3 || frame->depth.type() != CV_16UC1 ||
-          frame->color.size() != cv::Size(camera.width, camera.height) ||
-          frame->depth.size() != frame->color.size()) {
-        throw std::runtime_error("RGB-D encoding or size changed");
-      }
-
-      const auto before = Clock::now();
-      if (live && options.camera_backend == CameraBackend::Orbbec &&
-          !orb_live::isFreshForTracking(*frame, before)) {
-        ++slam_stale_dropped;
-        checkWorkersAndReport(before);
-        continue;
-      }
-      // ORB 位姿对应彩色测量时刻，建图稍后按深度测量时刻查询里程计。
+      // 跟踪使用彩色图测量时间，建图按深度图测量时间匹配机体位姿。
       const auto tracked = orb->track(*frame, bool(live));
-      const auto world = tracked.world_id;
-      const bool bound = world.has_value();
-      ++processed;
-      tracking_state = tracked.tracking_state;
-      tracking_revision = tracked.pose.source.revision;
+      ++report.processed;
+      report.valid += tracked.verified;
+      report.tracking_state = tracked.tracking_state;
+      report.tracking_revision = tracked.pose.source.revision;
+
 #ifdef EGO_HAS_PLANNER
       if (planning) {
-        planning->update(tracked.pose, frame->index, frame->received, bound, tracked.odometry);
+        planning->update(tracked.pose, frame->index, frame->received, tracked.verified,
+                         tracked.odometry);
       }
 #endif
-      if (bound) {
-        ++valid;
-      }
-
 #ifdef EGO_HAS_DISPLAY
       if (display) {
         display->publishCurrentFrame(frame->color, tracked.pose, frame->index, frame->received,
-                                     bound);
+                                     tracked.verified);
       }
 #endif
-
-      if (world && (*world != last_map_world ||
-                    frame->depth_sec - last_map_time >= 1.0 / options.mapping_hz)) {
-        if (mapping.submit({frame->depth, frame->depth_sec, frame->index, frame->received, *world})) {
-          last_map_time = frame->depth_sec;
-          last_map_world = *world;
-        }
-      }
+      // 离线回放逐帧推进，实时模式由建图线程异步消费。
       if (!live) {
         mapping.waitUntilIdle();
       }
-
-      checkWorkersAndReport(Clock::now());
+      checkWorkersAndReport();
     }
   } catch (const std::exception& error) {
     failure = error.what();
   }
 
-  // Flush and final map export are outside the timed input window.
+  // 输入窗口不包含停止线程、录制写盘和最终地图导出时间。
   const auto input_ended = Clock::now();
   if (live) {
     live->stop();
@@ -503,10 +233,12 @@ int Run(int argc, char** argv) {
   }
   orb->closeLogs();
   mapping.waitUntilIdle();
-
 #ifdef EGO_HAS_DISPLAY
   if (display) {
     display->stop();
+    if (!display->error().empty()) {
+      failure = display->error();
+    }
   }
 #endif
 #ifdef EGO_HAS_PLANNER
@@ -518,87 +250,17 @@ int Run(int argc, char** argv) {
   }
 #endif
   mapping.stop();
-  auto stats = mapping.stats();
+  const auto stats = mapping.stats();
   if (!stats.error.empty()) {
     failure = stats.error;
   }
 
-#ifdef EGO_HAS_DISPLAY
-  if (display) {
-    display->stop();
-    if (!display->error().empty()) {
-      failure = display->error();
-    }
-  }
-#endif
-
-  // 后台模块退出后保存最后一张历史地图，并通过重新加载检查序列化结果。
   const auto snapshot = mapping.reader().latestForDisplay();
   if (snapshot) {
-    saveSnapshot(*snapshot, options.output / "map.egovox");
-    exportPly(*snapshot, options.output / "occupied.ply");
-    exportPly(*snapshot, options.output / "inflated.ply", true);
-    const auto loaded = loadSnapshot(options.output / "map.egovox");
-    if (loaded->voxelCount() != snapshot->voxelCount()) {
-      throw std::runtime_error("snapshot reload failed");
-    }
+    saveMapResults(*snapshot, options.output);
   }
-
-  struct rusage memory {};
-
-  getrusage(RUSAGE_SELF, &memory);
-  LiveStats live_stats;
-  if (live) {
-    live_stats = live->stats();
-  }
-
-  cv::FileStorage summary((options.output / "summary.yml").string(), cv::FileStorage::WRITE);
-  if (!summary.isOpened()) {
-    throw std::runtime_error("cannot write summary");
-  }
-  const double pair_limit = live && options.camera_backend == CameraBackend::RealSense
-                                ? 0.010
-                                : orb_live::kMaxRgbdPairSkewSec;
-  summary << "mode" << (options.live ? "live" : "replay")
-          << "rgbd_pair_limit_sec" << pair_limit
-          << "max_interpolation_gap_sec" << interpolation_gap_sec << "processed"
-          << static_cast<double>(processed) << "verified_poses" << static_cast<double>(valid)
-          << "fused" << static_cast<double>(stats.fused) << "mapping_rejected"
-          << static_cast<double>(stats.rejected) << "mapping_queue_dropped"
-          << static_cast<double>(stats.dropped) << "snapshot_publish_skipped"
-          << static_cast<double>(stats.publish_skipped) << "source_events"
-          << static_cast<double>(stats.source_events) << "captured"
-          << static_cast<double>(live_stats.captured) << "recorded"
-          << static_cast<double>(live_stats.recorded) << "pair_rejected"
-          << static_cast<double>(live_stats.pair_rejected) << "sdk_color_gaps"
-          << static_cast<double>(live_stats.color_gaps) << "sdk_depth_gaps"
-          << static_cast<double>(live_stats.depth_gaps) << "slam_queue_dropped"
-          << static_cast<double>(live_stats.slam_dropped) << "slam_stale_dropped"
-          << static_cast<double>(slam_stale_dropped) << "record_eligible"
-          << static_cast<double>(live_stats.record_eligible) << "record_skipped_by_rate"
-          << static_cast<double>(live_stats.record_skipped_by_rate) << "record_queue_dropped"
-          << static_cast<double>(live_stats.record_queue_dropped) << "record_queue_high_water"
-          << static_cast<double>(live_stats.record_queue_high_water) << "recording_failure"
-          << (live ? live->recordingError() : std::string{}) << "peak_rss_mib"
-          << memory.ru_maxrss / 1024.0 << "has_snapshot" << static_cast<int>(bool(snapshot))
-          << "final_snapshot_is_live" << 0 << "failure" << failure;
-  if (live) {
-    // FileStorage stores the integer stamps as text to preserve nanosecond precision.
-    const auto monotonicNs = [](Clock::time_point stamp) {
-      return std::to_string(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(stamp.time_since_epoch()).count());
-    };
-    summary << "window_start_monotonic_ns" << monotonicNs(started) << "window_end_monotonic_ns"
-            << monotonicNs(input_ended) << "mapping_target_hz" << options.mapping_hz;
-  }
-
-  std::cout << "MAPPING_FINISHED processed=" << processed << " verified=" << valid
-            << " fused=" << stats.fused << " snapshot=" << bool(snapshot)
-            << " captured=" << live_stats.captured << " recorded=" << live_stats.recorded
-            << " record_queue_dropped=" << live_stats.record_queue_dropped
-            << " slam_stale_dropped=" << slam_stale_dropped
-            << " peak_rss_mib=" << memory.ru_maxrss / 1024.0 << " failure=" << failure << '\n';
-
+  report.finish(options, stats, live.get(), config.interpolation_gap_sec, input_ended,
+                bool(snapshot), failure);
   if (!failure.empty()) {
     return 1;
   }

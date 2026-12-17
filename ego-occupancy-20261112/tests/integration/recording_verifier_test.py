@@ -62,3 +62,12 @@ with tempfile.TemporaryDirectory() as tmp:
         make_run(run, stamps, offset, recorded_offset)
         result = subprocess.run([sys.executable, str(verifier), str(run)], capture_output=True, text=True)
         assert result.returncode == expected, (name, result.stderr)
+
+    # A frame omitted by tracking can still use bracketing poses in the same world.
+    run = root / "independent-depth"
+    make_run(run, [], 0, 0)
+    rows(run / "mapping.csv", ("accepted", "capture_index", "depth_timestamp_sec",
+                               "source_map", "source_revision"), [(1, 5, 10.5, 11, 0)])
+    with (run / "summary.yml").open("a") as summary:
+        summary.write("max_interpolation_gap_sec: 0.4\n")
+    subprocess.run([sys.executable, str(verifier), str(run)], check=True, capture_output=True)

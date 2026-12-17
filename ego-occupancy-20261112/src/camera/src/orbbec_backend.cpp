@@ -39,7 +39,7 @@ std::shared_ptr<ob::VideoStreamProfile> FindProfile(ob::StreamProfileList& list,
 }
 
 // These optional YAML fields specify the native depth stream, before D2C.
-cv::Size NativeDepthSize(const Options& options) {
+cv::Size NativeDepthSize(const CameraOptions& options) {
   const cv::FileStorage yaml(options.camera.string(), cv::FileStorage::READ);
   if (!yaml.isOpened()) throw std::runtime_error("cannot open Orbbec camera YAML");
   const auto width = yaml["Orbbec.DepthWidth"];
@@ -116,7 +116,7 @@ cv::Mat CopyBgr(ob::ColorFrame& frame) {
 
 class OrbbecBackend final : public CaptureBackend {
  public:
-  OrbbecBackend(const Options& options, const CameraModel& camera, int fps)
+  OrbbecBackend(const CameraOptions& options, const CameraModel& camera, int fps)
       : camera_(camera), fps_(fps), device_(SelectDevice(context_, options.serial)),
         pipeline_(device_) {
     const auto colors = pipeline_.getStreamProfileList(OB_SENSOR_COLOR);
@@ -145,7 +145,7 @@ class OrbbecBackend final : public CaptureBackend {
     // read() validates completeness, uniqueness and skew on the host clock.
     config->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ANY_SITUATION);
     pipeline_.start(config);
-    if (options.orbbec_timing) timing_ = std::make_unique<orb_live::OrbbecTimingLog>();
+    if (options.orbbec_timing) timing_ = std::make_unique<ego_camera::OrbbecTimingLog>();
   }
 
   void writeDeviceMetadata(cv::FileStorage& metadata) const override {
@@ -160,17 +160,17 @@ class OrbbecBackend final : public CaptureBackend {
 
   std::optional<CaptureMetadata> read(int timeout_ms) override {
     const auto frames = pipeline_.waitForFrames(timeout_ms);
-    const auto received = Clock::now();
+    const auto received = ego_camera::SteadyClock::now();
     if (!frames) {
       ++misses_.sdk_timeouts;
-      RecordTiming(received, orb_live::TimingOutcome::SdkTimeout, nullptr, nullptr);
+      RecordTiming(received, ego_camera::TimingOutcome::SdkTimeout, nullptr, nullptr);
       return std::nullopt;
     }
     const auto color = frames->colorFrame();
     const auto depth = frames->depthFrame();
     if (!color || !depth) {
       ++misses_.incomplete;
-      RecordTiming(received, orb_live::TimingOutcome::Incomplete, color, depth);
+      RecordTiming(received, ego_camera::TimingOutcome::Incomplete, color, depth);
       return std::nullopt;
     }
 
@@ -181,19 +181,19 @@ class OrbbecBackend final : public CaptureBackend {
     const auto depth_index = depth->index();
     if (!pair_gate_.accept(color_index, color_us, depth_index, depth_us)) {
       const auto skew = color_us >= depth_us ? color_us - depth_us : depth_us - color_us; //color和depth时间差
-      if (color_us && depth_us && skew > orb_live::kMaxRgbdPairSkewUs) {
+      if (color_us && depth_us && skew > ego_camera::kMaxRgbdPairSkewUs) {
         ++misses_.skew_rejected;
         if (misses_.skew_rejected == 1) misses_.min_skew_us = skew;
         misses_.min_skew_us = std::min(misses_.min_skew_us, skew);
         misses_.max_skew_us = std::max(misses_.max_skew_us, skew);
-        RecordTiming(received, orb_live::TimingOutcome::SkewRejected, color, depth);
+        RecordTiming(received, ego_camera::TimingOutcome::SkewRejected, color, depth);
       } else {
         ++misses_.unusable;
-        RecordTiming(received, orb_live::TimingOutcome::NoncurrentOrInvalid, color, depth);
+        RecordTiming(received, ego_camera::TimingOutcome::NoncurrentOrInvalid, color, depth);
       }
       return std::nullopt;
     }
-    RecordTiming(received, orb_live::TimingOutcome::Accepted, color, depth);
+    RecordTiming(received, ego_camera::TimingOutcome::Accepted, color, depth);
     misses_ = {};
     if (!host_origin_us_) host_origin_us_ = std::min(color_us, depth_us);
     frames_ = frames;
@@ -216,7 +216,7 @@ class OrbbecBackend final : public CaptureBackend {
     return out.str();
   }
 
-  void copyImages(orb_live::RGBDFrame& output) override {
+  void copyImages(ego_camera::RGBDFrame& output) override {
     const auto depth = frames_->depthFrame();
     const auto color = frames_->colorFrame();
     if (depth->format() != OB_FORMAT_Y16 && depth->format() != OB_FORMAT_Z16)
@@ -255,14 +255,14 @@ class OrbbecBackend final : public CaptureBackend {
   }
 
  private:
-  void RecordTiming(TimePoint received, orb_live::TimingOutcome outcome,
+  void RecordTiming(ego_camera::SteadyClock::time_point received, ego_camera::TimingOutcome outcome,
                     const std::shared_ptr<ob::Frame>& color,
                     const std::shared_ptr<ob::Frame>& depth) {
     if (!timing_) return;
     const auto timestamps = [](const std::shared_ptr<ob::Frame>& frame)
-        -> std::optional<orb_live::FrameTiming> {
+        -> std::optional<ego_camera::FrameTiming> {
       if (!frame) return std::nullopt;
-      return orb_live::FrameTiming{frame->index(), frame->timeStampUs(), frame->systemTimeStampUs()};
+      return ego_camera::FrameTiming{frame->index(), frame->timeStampUs(), frame->systemTimeStampUs()};
     };
     const auto stamp_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(received.time_since_epoch()).count();
@@ -287,8 +287,8 @@ class OrbbecBackend final : public CaptureBackend {
   std::shared_ptr<ob::Device> device_;
   ob::Pipeline pipeline_;
   std::shared_ptr<ob::FrameSet> frames_;
-  orb_live::HostPairGate pair_gate_;
-  std::unique_ptr<orb_live::OrbbecTimingLog> timing_;
+  ego_camera::HostPairGate pair_gate_;
+  std::unique_ptr<ego_camera::OrbbecTimingLog> timing_;
   struct {
     std::uint64_t sdk_timeouts = 0;
     std::uint64_t incomplete = 0;
@@ -304,7 +304,7 @@ class OrbbecBackend final : public CaptureBackend {
 
 }  // namespace
 
-std::unique_ptr<CaptureBackend> openOrbbec(const Options& options, const CameraModel& camera,
+std::unique_ptr<CaptureBackend> openOrbbec(const CameraOptions& options, const CameraModel& camera,
                                           int fps) {
   return std::make_unique<OrbbecBackend>(options, camera, fps);
 }

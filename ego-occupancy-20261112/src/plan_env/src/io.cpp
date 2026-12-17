@@ -267,4 +267,14 @@ void exportPly(const MapSnapshot& snapshot, const std::filesystem::path& path, b
                    });
 }
 
+void saveMapResults(const MapSnapshot& snapshot, const std::filesystem::path& directory) {
+  const auto path = directory / "map.egovox";
+  saveSnapshot(snapshot, path);
+  exportPly(snapshot, directory / "occupied.ply");
+  exportPly(snapshot, directory / "inflated.ply", true);
+  if (loadSnapshot(path)->voxelCount() != snapshot.voxelCount()) {
+    throw std::runtime_error("snapshot reload failed");
+  }
+}
+
 }  // namespace ego_occupancy

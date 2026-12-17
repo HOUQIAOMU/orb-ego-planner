@@ -2,6 +2,11 @@
 
 #include "capture_backend.h"
 #include "live_dispatch.h"
+#include "recording.h"
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -14,20 +19,19 @@
 #include <string>
 #include <thread>
 #include <utility>
-/*
-它实际上把两类工作放在了同一个类里：用 RealSense SDK 把相机数据变成一对可用的 RGB-D 图像，
-再用项目自己的线程、队列和录制器分发这对图像。 迁移到 Orbbec 时，最合适的切分点是 RGBDFrame。
-它已经装的是自有内存的 OpenCV 图像和时间戳，下游可以继续用同一个接口。
-*/
 
 namespace ego_occupancy {
 
-bool liveBackendAvailable(CameraBackend backend) {
+static bool liveBackendAvailable(CameraBackend backend) {
 #ifdef EGO_CAMERA_REALSENSE
-  if (backend == CameraBackend::RealSense) return true;
+  if (backend == CameraBackend::RealSense) {
+    return true;
+  }
 #endif
 #ifdef EGO_CAMERA_ORBBEC
-  if (backend == CameraBackend::Orbbec) return true;
+  if (backend == CameraBackend::Orbbec) {
+    return true;
+  }
 #endif
   (void)backend;
   return false;
@@ -35,27 +39,61 @@ bool liveBackendAvailable(CameraBackend backend) {
 
 namespace {
 
-std::unique_ptr<CaptureBackend> OpenBackend([[maybe_unused]] const Options& options,
+std::unique_ptr<CaptureBackend> OpenBackend([[maybe_unused]] const CameraOptions& options,
                                             [[maybe_unused]] const CameraModel& camera,
                                             [[maybe_unused]] int fps) {
 #ifdef EGO_CAMERA_REALSENSE
-  if (options.camera_backend == CameraBackend::RealSense) return openRealSense(options, camera, fps);
+  if (options.camera_backend == CameraBackend::RealSense) {
+    return openRealSense(options, camera, fps);
+  }
 #endif
 #ifdef EGO_CAMERA_ORBBEC
-  if (options.camera_backend == CameraBackend::Orbbec) return openOrbbec(options, camera, fps);
+  if (options.camera_backend == CameraBackend::Orbbec) {
+    return openOrbbec(options, camera, fps);
+  }
 #endif
   throw std::invalid_argument("selected live camera backend was not built");
 }
 
 }  // namespace
 
+int checkLiveCamera(const CameraOptions& options) {
+  if (!liveBackendAvailable(options.camera_backend)) {
+    throw std::invalid_argument("selected live camera backend was not built");
+  }
+  cv::FileStorage storage(options.camera.string(), cv::FileStorage::READ);
+  const double rate = static_cast<double>(storage["Camera.fps"]);
+  if (!std::isfinite(rate) || rate < 1 || rate > 90 || std::floor(rate) != rate) {
+    throw std::invalid_argument("invalid Camera.fps");
+  }
+  return static_cast<int>(rate);
+}
+
+std::filesystem::path cameraLockPath(const std::filesystem::path& root, CameraBackend backend) {
+  return root / (backend == CameraBackend::Orbbec ? ".orbbec-capture.lock" : ".d435i-capture.lock");
+}
+
+CaptureLock::CaptureLock(const std::filesystem::path& path)
+    : fd_(open(path.c_str(), O_CREAT | O_RDWR, 0600)) {
+  if (fd_ < 0) {
+    throw std::runtime_error("cannot open camera lock: " + path.string());
+  }
+  if (flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+    close(fd_);
+    throw std::runtime_error("camera or SLAM already in use: " + path.string());
+  }
+}
+
+CaptureLock::~CaptureLock() { close(fd_); }
+
 struct LiveSource::Impl {
-  Options options;
+  CameraOptions options;
   CameraModel camera;
   int fps = 0;
+  DepthCallback on_depth;
   std::unique_ptr<CaptureBackend> backend;
-  orb_live::LiveDispatch dispatch;
-  std::unique_ptr<orb_live::SequenceWriter> writer;
+  ego_camera::LiveDispatch dispatch;
+  std::unique_ptr<ego_camera::SequenceWriter> writer;
   std::atomic<bool> stopping{false};
   std::atomic<std::uint64_t> captured{0};
   std::atomic<std::uint64_t> recorded{0};
@@ -69,10 +107,12 @@ struct LiveSource::Impl {
   std::atomic<bool> recording_failed{false};
   bool stopped = false;
 
-  Impl(const Options& source_options, const CameraModel& camera_model, int frame_rate)
+  Impl(const CameraOptions& source_options, const CameraModel& camera_model, int frame_rate,
+       DepthCallback callback)
       : options(source_options),
         camera(camera_model),
         fps(frame_rate),
+        on_depth(std::move(callback)),
         dispatch(options.camera_backend == CameraBackend::Orbbec,
                  options.camera_backend == CameraBackend::Orbbec
                      ? std::optional<double>{options.record_hz.value_or(10.0)}
@@ -86,14 +126,16 @@ struct LiveSource::Impl {
       std::filesystem::create_directories(data_dir);
       std::filesystem::copy_file(options.camera, data_dir / calibration_name);
       cv::FileStorage metadata((data_dir / "device.yml").string(), cv::FileStorage::WRITE);
-      if (!metadata.isOpened()) throw std::runtime_error("cannot write camera metadata");
+      if (!metadata.isOpened()) {
+        throw std::runtime_error("cannot write camera metadata");
+      }
       metadata << "backend" << (realsense ? "realsense" : "orbbec");
       backend->writeDeviceMetadata(metadata);
       metadata.release();
 
       if (dispatch.recordingEnabled()) {
         try {
-          writer = std::make_unique<orb_live::SequenceWriter>(data_dir);
+          writer = std::make_unique<ego_camera::SequenceWriter>(data_dir);
           record_thread = std::thread([this] { RecordLoop(); });
         } catch (const std::exception& error) {
           if (!dispatch.bestEffortRecording()) throw;
@@ -109,23 +151,22 @@ struct LiveSource::Impl {
 
   void CaptureLoop() {
     try {
-      // 主逻辑
       const double max_pair_skew_sec = options.camera_backend == CameraBackend::Orbbec
-                                           ? orb_live::kMaxRgbdPairSkewSec
+                                           ? ego_camera::kMaxRgbdPairSkewSec
                                            : 0.010;
-      orb_live::TimestampGuard timestamps(max_pair_skew_sec);
+      ego_camera::TimestampGuard timestamps(max_pair_skew_sec);
       // 同一设备的两个流共用偏移，保留测量时间差。首次接收时对齐主机单调时钟。
       std::optional<double> clock_offset_sec;
       int warmup = options.warmup;
       std::uint64_t previous_color = 0;
       std::uint64_t previous_depth = 0;
-      auto last_frame = Clock::now();
+      auto last_frame = ego_camera::SteadyClock::now();
       unsigned consecutive_bad = 0;
 
       while (!stopping) {
         const auto sample = backend->read(200);
         if (!sample) {
-          if (std::chrono::duration<double>(Clock::now() - last_frame).count() > 5) {
+          if (std::chrono::duration<double>(ego_camera::SteadyClock::now() - last_frame).count() > 5) {
             const auto details = backend->frameTimeoutDetails();
             throw std::runtime_error(details.empty() ? "no RGB-D frames for 5 seconds"
                                                      : "no RGB-D frames for 5 seconds: " + details);
@@ -168,8 +209,9 @@ struct LiveSource::Impl {
           continue;
         }
 
-        auto frame = std::make_shared<orb_live::RGBDFrame>();
+        auto frame = std::make_shared<ego_camera::RGBDFrame>();
         backend->copyImages(*frame);
+        frame->validate(camera.width, camera.height);
         frame->index = captured++;
         if (!clock_offset_sec) {
           const double host_sec = std::chrono::duration<double>(received.time_since_epoch()).count();
@@ -182,7 +224,11 @@ struct LiveSource::Impl {
         frame->color_domain = color_domain;
         frame->depth_domain = depth_domain;
         frame->received = received;
-        frame->enqueued = Clock::now();
+        // 深度独立分发，跟踪队列覆盖旧帧时不影响建图。
+        if (on_depth) {
+          on_depth(*frame);
+        }
+        frame->enqueued = ego_camera::SteadyClock::now();
         if (!dispatch.publish(std::move(frame))) {
           if (stopping) break;
           throw std::runtime_error(
@@ -213,7 +259,7 @@ struct LiveSource::Impl {
 
   void RecordLoop() {
     try {
-      orb_live::FramePtr frame;
+      ego_camera::FramePtr frame;
       while (dispatch.nextRecording(frame, std::chrono::milliseconds(100)) ||
              !dispatch.recordingFinished()) {
         if (!frame) continue;
@@ -254,12 +300,13 @@ struct LiveSource::Impl {
   }
 };
 
-LiveSource::LiveSource(const Options& options, const CameraModel& camera, int fps)
-    : impl_(std::make_unique<Impl>(options, camera, fps)) {}
+LiveSource::LiveSource(const CameraOptions& options, const CameraModel& camera, int fps,
+                       DepthCallback on_depth)
+    : impl_(std::make_unique<Impl>(options, camera, fps, std::move(on_depth))) {}
 
 LiveSource::~LiveSource() { stop(); }
 
-bool LiveSource::next(orb_live::FramePtr& frame, std::chrono::milliseconds timeout) {
+bool LiveSource::next(ego_camera::FramePtr& frame, std::chrono::milliseconds timeout) {
   return impl_->dispatch.next(frame, timeout);
 }
 

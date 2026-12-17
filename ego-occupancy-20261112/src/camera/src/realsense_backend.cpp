@@ -10,7 +10,7 @@ namespace {
 
 class RealSenseBackend final : public CaptureBackend {
  public:
-  RealSenseBackend(const Options& options, const CameraModel& model, int fps)
+  RealSenseBackend(const CameraOptions& options, const CameraModel& model, int fps)
       : camera(model), serial_(options.serial), fps_(fps) {
     try {
       rs2::context context;
@@ -100,7 +100,7 @@ class RealSenseBackend final : public CaptureBackend {
 
   std::optional<CaptureMetadata> read(int timeout_ms) override {
     if (!pipeline_.try_wait_for_frames(&frames_, timeout_ms)) return std::nullopt;
-    const auto received = Clock::now();
+    const auto received = ego_camera::SteadyClock::now();
     color_ = frames_.get_color_frame();
     auto depth = frames_.get_depth_frame();
     if (!color_ || !depth) throw std::runtime_error("incomplete RGB-D frameset");
@@ -111,7 +111,7 @@ class RealSenseBackend final : public CaptureBackend {
                            received};
   }
 
-  void copyImages(orb_live::RGBDFrame& output) override {
+  void copyImages(ego_camera::RGBDFrame& output) override {
     auto aligned =
         align_.process(frames_).as<rs2::frameset>().get_depth_frame();
     auto aligned_intrinsics =
@@ -158,7 +158,7 @@ class RealSenseBackend final : public CaptureBackend {
 
 }  // namespace
 
-std::unique_ptr<CaptureBackend> openRealSense(const Options& options, const CameraModel& camera,
+std::unique_ptr<CaptureBackend> openRealSense(const CameraOptions& options, const CameraModel& camera,
                                              int fps) {
   return std::make_unique<RealSenseBackend>(options, camera, fps);
 }

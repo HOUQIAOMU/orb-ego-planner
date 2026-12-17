@@ -1,23 +1,18 @@
 #pragma once
-#include "orb_live_common.h"
-#include <opencv2/core.hpp>
+
+#include "rgbd_frame.h"
+
 #include <opencv2/imgcodecs.hpp>
+
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
-#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
-namespace orb_live {
-using SteadyClock = std::chrono::steady_clock;
-struct RGBDFrame {
-    cv::Mat color, depth; // owned BGR8 / aligned Z16; immutable after publication
-    double color_sec = 0, depth_sec = 0;
-    std::uint64_t color_number = 0, depth_number = 0, index = 0;
-    int color_domain = 0, depth_domain = 0;
-    SteadyClock::time_point received, enqueued;
-};
-using FramePtr = std::shared_ptr<const RGBDFrame>;
+namespace ego_camera {
 
 // One disk thread owns this object. Associations are the commit manifest.
 class SequenceWriter {
@@ -86,4 +81,4 @@ private:
     std::uint64_t count_=0;
     bool failed_=false;
 };
-} // namespace orb_live
+} // namespace ego_camera

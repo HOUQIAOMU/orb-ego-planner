@@ -1,6 +1,7 @@
 #pragma once
 
-#include "orb_rgbd_recording.h"
+#include "capture_common.h"
+#include "rgbd_frame.h"
 
 #include <atomic>
 #include <chrono>
@@ -8,7 +9,7 @@
 #include <cstdint>
 #include <optional>
 
-namespace orb_live {
+namespace ego_camera {
 
 inline bool isFreshForTracking(const RGBDFrame& frame, SteadyClock::time_point now) {
   return now - frame.received <= std::chrono::milliseconds(100);
@@ -97,4 +98,4 @@ class LiveDispatch {
   std::atomic<std::uint64_t> record_skipped_by_rate_{0};
 };
 
-}  // namespace orb_live
+}  // namespace ego_camera

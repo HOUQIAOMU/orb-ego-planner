@@ -36,7 +36,7 @@ class FakeCamera final : public CaptureBackend {
     return CaptureMetadata{timestamp, timestamp, index_, index_, 1, 1, received};
   }
 
-  void copyImages(orb_live::RGBDFrame& output) override {
+  void copyImages(ego_camera::RGBDFrame& output) override {
     output.color = cv::Mat(8, 8, CV_8UC3, cv::Scalar(3, 2, 1));
     output.depth = cv::Mat(8, 8, CV_16UC1, cv::Scalar(1000));
   }
@@ -71,11 +71,11 @@ struct Scratch {
   fs::path path;
 };
 
-Options Settings(const fs::path& root) {
+CameraOptions Settings(const fs::path& root) {
   available = 0;
   camera_stopped = false;
   provoke_timeout = false;
-  Options opts;
+  CameraOptions opts;
   opts.camera_backend = CameraBackend::Orbbec;
   opts.warmup = 0;
   opts.record_hz = 60;
@@ -87,9 +87,9 @@ Options Settings(const fs::path& root) {
 }
 
 void RecordingFailureKeepsCameraLive(const fs::path& root) {
-  LiveSource source(Settings(root), CameraModel{}, 60);
+  LiveSource source(Settings(root), CameraModel{8, 8}, 60);
   available = 1;
-  orb_live::FramePtr frame;
+  ego_camera::FramePtr frame;
   CHECK(source.next(frame, 1s) && frame->index == 0);
   const double received = std::chrono::duration<double>(frame->received.time_since_epoch()).count();
   CHECK(frame->color_sec == received && frame->depth_sec == frame->color_sec);
@@ -118,13 +118,21 @@ void RecordingFailureKeepsCameraLive(const fs::path& root) {
 }
 
 void DisabledRecordingKeepsMetadata(const fs::path& root) {
-  Options opts = Settings(root);
+  CameraOptions opts = Settings(root);
   opts.record_hz = 0;
-  LiveSource source(opts, CameraModel{}, 60);
-  available = 1;
-  orb_live::FramePtr frame;
-  CHECK(source.next(frame, 1s) && frame->index == 0);
+  // 暂不取跟踪帧，让实时队列覆盖旧帧，深度回调仍应收到全部三帧。
+  opts.max_frames = 3;
+  unsigned received = 0;
+  LiveSource source(opts, CameraModel{8, 8}, 60, [&](const ego_camera::RGBDFrame& frame) {
+    CHECK(frame.index == received && frame.depth_sec == frame.color_sec);
+    ++received;
+  });
+  available = 3;
+  WaitFor([&] { return source.stats().slam_dropped == 2; });
+  ego_camera::FramePtr frame;
+  CHECK(source.next(frame, 1s) && frame->index == 2);
   source.stop();
+  CHECK(received == 3);
   CHECK(camera_stopped && source.error().empty() && source.recordingError().empty());
   CHECK(source.stats().recorded == 0);
   CHECK(fs::is_regular_file(root / "rgbd/device.yml"));
@@ -134,13 +142,13 @@ void DisabledRecordingKeepsMetadata(const fs::path& root) {
 
 
 void InitializationFailureKeepsCameraLive(const fs::path& root) {
-  Options opts = Settings(root);
+  CameraOptions opts = Settings(root);
   fs::create_directories(root / "rgbd");
   std::ofstream(root / "rgbd/frames.csv") << "existing capture";
-  LiveSource source(opts, CameraModel{}, 60);
+  LiveSource source(opts, CameraModel{8, 8}, 60);
   CHECK(source.stats().recording_failed);
   available = 1;
-  orb_live::FramePtr frame;
+  ego_camera::FramePtr frame;
   CHECK(source.next(frame, 1s) && frame->index == 0);
   source.stop();
   CHECK(source.error().empty() && !source.recordingError().empty());
@@ -150,12 +158,12 @@ void InitializationFailureKeepsCameraLive(const fs::path& root) {
 }
 
 void TimeoutPreservesBackendDiagnostics(const fs::path& root) {
-  Options opts = Settings(root);
+  CameraOptions opts = Settings(root);
   opts.record_hz = 0;
   provoke_timeout = true;
-  LiveSource source(opts, CameraModel{}, 60);
+  LiveSource source(opts, CameraModel{8, 8}, 60);
   available = 1;
-  orb_live::FramePtr frame;
+  ego_camera::FramePtr frame;
   CHECK(source.next(frame, 1s));
   WaitFor([&] { return source.finished(); });
   source.stop();
@@ -164,12 +172,12 @@ void TimeoutPreservesBackendDiagnostics(const fs::path& root) {
 }
 
 void CameraStopsWhileRecorderIsBlocked(const fs::path& root) {
-  LiveSource source(Settings(root), CameraModel{}, 60);
+  LiveSource source(Settings(root), CameraModel{8, 8}, 60);
   const auto pending_png = root / "rgbd/rgb/000000.partial.png";
   // PNG's file open blocks on the FIFO until this test supplies a reader.
   CHECK(mkfifo(pending_png.c_str(), 0600) == 0);
   available = 1;
-  orb_live::FramePtr frame;
+  ego_camera::FramePtr frame;
   CHECK(source.next(frame, 1s));
   WaitFor([&] { return source.stats().record_eligible == 1; });
   auto stop = std::async(std::launch::async, [&] { source.stop(); });
@@ -189,7 +197,7 @@ void CameraStopsWhileRecorderIsBlocked(const fs::path& root) {
 }  // namespace
 
 namespace ego_occupancy {
-std::unique_ptr<CaptureBackend> openOrbbec(const Options&, const CameraModel&, int) {
+std::unique_ptr<CaptureBackend> openOrbbec(const CameraOptions&, const CameraModel&, int) {
   return std::make_unique<FakeCamera>();
 }
 }  // namespace ego_occupancy

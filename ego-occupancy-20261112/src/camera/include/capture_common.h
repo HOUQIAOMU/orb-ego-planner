@@ -10,7 +10,7 @@
 #include <string>
 #include <utility>
 
-namespace orb_live {
+namespace ego_camera {
 
 inline constexpr std::uint64_t kMaxRgbdPairSkewUs = 30'000;
 // Allow roundoff when subtracting timestamps represented as double seconds.
@@ -124,4 +124,4 @@ private:
     int domain_ = 0;
     bool initialized_ = false;
 };
-} // namespace orb_live
+} // namespace ego_camera

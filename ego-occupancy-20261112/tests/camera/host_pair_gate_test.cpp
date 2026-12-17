@@ -1,11 +1,11 @@
-#include "orb_live_common.h"
+#include "capture_common.h"
 
 #include <iostream>
 #include <stdexcept>
 
 int main() {
   try {
-    orb_live::HostPairGate gate;
+    ego_camera::HostPairGate gate;
     if (!gate.accept(10, 1'000'000, 20, 1'020'000))
       throw std::runtime_error("depth arriving 20 ms after color must pass");
     if (gate.accept(11, 1'021'000, 20, 1'020'000))
@@ -19,7 +19,7 @@ int main() {
     if (!gate.accept(13, 1'066'000, 22, 1'046'000))
       throw std::runtime_error("color arriving 20 ms after depth must pass");
 
-    orb_live::TimestampGuard timestamps(orb_live::kMaxRgbdPairSkewSec);
+    ego_camera::TimestampGuard timestamps(ego_camera::kMaxRgbdPairSkewSec);
     if (!timestamps.accept(1.0, 1.020, 1, 1).empty())
       throw std::runtime_error("20 ms skew must pass after conversion to seconds");
     if (timestamps.accept(1.1, 1.120001, 1, 1) != "pair_skew_exceeded")

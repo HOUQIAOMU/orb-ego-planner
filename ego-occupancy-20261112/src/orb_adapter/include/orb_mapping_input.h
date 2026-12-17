@@ -28,8 +28,8 @@ class OrbMappingInput {
   OrbMappingInput(const OrbMappingInput&) = delete;
   OrbMappingInput& operator=(const OrbMappingInput&) = delete;
 
-  // 返回本次深度图所属的世界系编号。失效样本只隔断插值，保留已建地图。
-  std::optional<std::uint64_t> update(const TrackingFrame& frame, double timestamp) {
+  // 失效样本只隔断插值，保留已建地图。
+  bool update(const TrackingFrame& frame, double timestamp) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto& pose = frame.pose;
     if (!frame.verified || !ego_pose_bridge::IsCurrent(pose)) {
@@ -39,13 +39,13 @@ class OrbMappingInput {
         lost.world_id = world_id_;
         odometry_.update(lost);
       }
-      return std::nullopt;
+      return false;
     }
 
     const ego_occupancy::SourceStamp source{pose.session, pose.map_token, pose.revision};
     if (!source_ || source != *source_) {
       source_ = source;
-      mapping_.resetWorld(++world_id_, source);
+      mapping_.resetWorld(++world_id_, source, timestamp);
     }
 
     ego_odometry::OdometryState state;
@@ -63,7 +63,7 @@ class OrbMappingInput {
     state.world_id = world_id_;
     odometry_.update(state);
     mapping_.notifyOdometry();
-    return world_id_;
+    return true;
   }
 
  private:

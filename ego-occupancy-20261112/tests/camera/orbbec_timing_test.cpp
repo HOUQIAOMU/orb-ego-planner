@@ -3,7 +3,7 @@
 #include <stdexcept>
 
 int main() {
-  using namespace orb_live;
+  using namespace ego_camera;
   TimingEvent event{7, 1'000, TimingOutcome::SkewRejected,
                     FrameTiming{40, 12'000, 2'000'000},
                     FrameTiming{51, 23'000, 2'018'001}};

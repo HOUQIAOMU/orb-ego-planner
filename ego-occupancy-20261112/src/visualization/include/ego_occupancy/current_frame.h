@@ -10,7 +10,8 @@
 #include <optional>
 
 #include <ego_occupancy/camera_pose.h>
-#include <ego_occupancy/depth.h>
+#include <ego_occupancy/camera_model.h>
+#include <ego_occupancy/map.h>
 
 namespace ego_occupancy {
 

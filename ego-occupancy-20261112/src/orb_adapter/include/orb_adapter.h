@@ -8,7 +8,7 @@
 #include <optional>
 
 namespace cv { class FileStorage; }
-namespace orb_live { struct RGBDFrame; }
+namespace ego_camera { struct RGBDFrame; }
 namespace ego_odometry { class Odometry; }
 namespace ego_occupancy { class MappingWorker; }
 
@@ -17,7 +17,7 @@ namespace ego_planner::app {
 struct OrbResult {
   ego_occupancy::CameraPose pose;
   std::optional<ego_odometry::TrackedOdometry> odometry;
-  std::optional<std::uint64_t> world_id;
+  bool verified;
   int tracking_state;
 };
 
@@ -32,8 +32,8 @@ class OrbAdapter {
              const std::filesystem::path& output, ego_odometry::Odometry& odometry,
              ego_occupancy::MappingWorker& mapping);
 
-  // 写入机体里程计，返回显示、规划和深度帧提交需要的信息。
-  OrbResult track(const orb_live::RGBDFrame& frame, bool live);
+  // 写入机体里程计，返回显示和规划需要的信息。
+  OrbResult track(const ego_camera::RGBDFrame& frame, bool live);
   void closeLogs();
 
  private:

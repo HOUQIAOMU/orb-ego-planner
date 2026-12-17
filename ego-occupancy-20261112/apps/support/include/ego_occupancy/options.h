@@ -1,13 +1,13 @@
 #pragma once
 
+#include <ego_occupancy/camera_options.h>
+
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace ego_occupancy {
-
-enum class CameraBackend { RealSense, Orbbec };
 
 struct Options {
   std::filesystem::path planning_config;

@@ -99,16 +99,35 @@ for pose in poses:
         maximum_rounding = max(maximum_rounding, difference)
     if pose['pose_frame_verified'] == '1':
         assert pose['state'] == '2' and pose['captured'] == '1'
+
+# A depth frame can be fused even if the tracking queue skipped its RGB-D pair.
+pose_times = [float(p['timestamp_sec']) for p in poses]
+max_gap = float(stats.get('max_interpolation_gap_sec', 0.05))
 for row in mapping:
     if row['accepted'] != '1':
         continue
-    pose = by_index[int(row['capture_index'])]
-    assert pose['pose_frame_verified'] == '1'
-    if 'depth_timestamp_sec' in row:
-        assert float(pose['depth_timestamp_sec']) == float(row['depth_timestamp_sec'])
+    index = int(row['capture_index'])
+    if 'depth_timestamp_sec' not in row:
+        # Historical runs bound each update directly to one ORB frame.
+        samples = [by_index[index]]
+        assert samples[0]['orb_frame'] == row['orb_frame']
     else:
-        assert pose['orb_frame'] == row['orb_frame']
-    assert pose['map_token'] == row['source_map'] and pose['revision'] == row['source_revision']
+        t = float(row['depth_timestamp_sec'])
+        assert 0 <= index < (int(float(stats['captured'])) if sparse_live else len(frames))
+        if not sparse_live:
+            assert abs(float(frames[index]['depth_timestamp_sec']) - t) <= timestamp_tolerance(t)
+        if index in by_index:
+            assert float(by_index[index]['depth_timestamp_sec']) == t
+
+        right = bisect_left(pose_times, t)
+        assert right < len(poses), ('missing following pose', index)
+        left = right if pose_times[right] == t else right - 1
+        assert left >= 0 and pose_times[right] <= pose_times[left] + max_gap, ('pose gap', index)
+        samples = poses[left:right + 1]
+
+    for pose in samples:
+        assert pose['pose_frame_verified'] == '1'
+        assert pose['map_token'] == row['source_map'] and pose['revision'] == row['source_revision']
 result = dict(recorded_pairs=len(frames), processed=len(poses), accepted_updates=sum(r['accepted'] == '1' for r in mapping),
               png_headers='all checked for dimensions/bit depth/color type', timestamps_and_domains='passed',
               frame_and_source_pairing='passed', legacy_rounded_pose_timestamps=args.allow_legacy_rounded_timestamps,

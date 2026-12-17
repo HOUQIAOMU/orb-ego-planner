@@ -1,12 +1,12 @@
 #pragma once
 
-#include "orb_live_common.h"
+#include "capture_common.h"
 
 #include <cstdio>
 #include <sstream>
 #include <thread>
 
-namespace orb_live {
+namespace ego_camera {
 
 enum class TimingOutcome { Accepted, SkewRejected, NoncurrentOrInvalid, Incomplete, SdkTimeout };
 
@@ -97,4 +97,4 @@ class OrbbecTimingLog {
   std::uint64_t sequence_ = 0;
 };
 
-}  // namespace orb_live
+}  // namespace ego_camera

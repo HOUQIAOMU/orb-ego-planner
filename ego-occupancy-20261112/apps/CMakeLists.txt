@@ -11,7 +11,9 @@ if(EGO_BUILD_PLANNER)
   ego_warnings(ego-plan-snapshot STRICT)
 endif()
 if(EGO_BUILD_ORB)
-  add_executable(ego-rgbd-map rgbd_map.cpp)
+  add_executable(ego-rgbd-map rgbd_map.cpp
+    support/src/run_config.cpp
+    support/src/run_output.cpp)
   target_link_libraries(ego-rgbd-map PRIVATE ego_camera_live ego_mapping_options ego_orb_adapter)
   get_filename_component(EGO_CORE_DIR "${EGO_ORB_CORE}" DIRECTORY)
   set_target_properties(ego-rgbd-map PROPERTIES BUILD_RPATH

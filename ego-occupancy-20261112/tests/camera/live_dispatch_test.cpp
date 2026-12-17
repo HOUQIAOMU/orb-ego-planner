@@ -5,7 +5,7 @@
 #include <memory>
 
 using namespace std::chrono_literals;
-using namespace orb_live;
+using namespace ego_camera;
 
 static FramePtr Frame(std::uint64_t index, double time = 0) {
   auto frame = std::make_shared<RGBDFrame>();

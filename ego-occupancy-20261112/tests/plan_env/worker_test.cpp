@@ -58,6 +58,28 @@ int main() {
     const auto started = Clock::now();
     cv::Mat depth(1, 3, CV_16UC1, cv::Scalar(1000));
 
+    // 20 Hz 时 30 ms 的帧被跳过，50 ms 的帧可融合，换系后首帧直接放行。
+    {
+      ego_odometry::Odometry states;
+      MappingWorker limited(config, camera, states, T_B_C, {}, 20.0);
+      auto send = [&](double time, std::uint64_t index, std::uint64_t world = 0) {
+        ego_odometry::OdometryState pose;
+        pose.pose_valid = true;
+        pose.capture_sec = time;
+        pose.world_id = world;
+        states.update(pose);
+        CHECK(limited.submit({depth, time, index, Clock::now()}));
+        limited.waitUntilIdle();
+        return limited.stats().fused;
+      };
+      CHECK(send(0.0, 1) == 1);
+      CHECK(send(.03, 2) == 1);
+      CHECK(send(.05, 3) == 2);
+      limited.resetWorld(1);
+      CHECK(send(.06, 4, 1) == 3);
+      CHECK(limited.stats().rejected == 0 && limited.stats().dropped == 0);
+    }
+
     // 深度先到，10 帧保留最新的，最旧一帧即使之后有位姿也不能再融合。
     for (std::uint64_t i = 0; i <= 10; ++i) {
       CHECK(worker.submit({depth, 0.01 * i, i, Clock::now()}));
@@ -91,11 +113,14 @@ int main() {
 
     worker.resetWorld(1);
     CHECK(!worker.reader().isUsable(first));
-    CHECK(!worker.submit({depth, .03, 11, Clock::now(), 0}));
+    // 深度帧本身不带世界系，旧世界系的里程计不能用于新地图。
+    CHECK(worker.submit({depth, .025, 11, Clock::now()}));
+    worker.waitUntilIdle();
+    CHECK(worker.stats().fused == 2);
     state.world_id = 1;
     state.capture_sec = .04;
     odometry.update(state);
-    CHECK(worker.submit({depth, .04, 12, Clock::now(), 1}));
+    CHECK(worker.submit({depth, .04, 12, Clock::now()}));
     worker.waitUntilIdle();
     auto second = worker.reader().acquire();
     CHECK(second && second->metadata().epoch != first->metadata().epoch);

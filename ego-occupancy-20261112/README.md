@@ -141,24 +141,33 @@ bash scripts/run_ego_occupancy.sh \
 1. `src/orb_adapter.cpp` 的 `OrbAdapter::track()` 调用 ORB-SLAM3，通过 `pose_bridge` 读取当前帧记录。
 2. `src/odometry_frame.cpp` 统一世界坐标系。`src/orb_odometry.cpp` 求机体位姿，估算线速度并检查跳变。
 3. `include/orb_mapping_input.h` 将机体状态写入通用里程计，通知建图线程，并处理世界系变化。
-4. 主程序提交深度帧。规划和显示接收通用相机位姿，规划同时接收可选的机体状态。建图独立按深度时间查询里程计。
+4. 规划和显示接收通用相机位姿，规划同时接收可选的机体状态。建图独立按深度时间查询里程计。
 
 `pose_bridge.h` 与预编译的 ORB 核心共享二进制接口。外部 ORB-SLAM3 工程和 `core/` 保留原路径。
-采集端的 `orb_live_common.h` 和 `orb_rgbd_recording.h` 提供通用 RGB-D 时间戳、帧和录制功能。
+相机采集代码集中在 `src/camera/`。帧结构见 `rgbd_frame.h`，时间戳检查见 `capture_common.h`，实时与录制队列见 `live_dispatch.h`，写盘见 `recording.h`。
+相机标定和射线预计算由 `camera_model.cpp` 负责。建图端在 `src/plan_env/src/depth.cpp` 按深度值和位姿将射线投影到世界系。
+实时输入由 `LiveSource` 提供，离线回放由 `ReplaySource` 解析配对清单、按需读取图像。两者都输出 `RGBDFrame`。
+`apps/support/src/run_config.cpp` 预检配置，`run_output.cpp` 备份配置并汇总实验统计。
+实时采集线程在校验图像和对齐时间戳后，先通过回调提交深度图，再向跟踪和录制队列分发 RGB-D 帧。
+跟踪队列即使覆盖旧帧，也不影响已经入队的深度图。回放按相同顺序先提交深度图，再调用 ORB。
+深度队列只持有只读的 OpenCV 图像引用、深度测量时间、采集编号和接收时刻。世界系由匹配到的里程计确定。
+建图线程在匹配里程计之前，按深度图测量时间对新帧限频。
+已通过限频、仍在等待里程计的帧不会重复筛选。换世界系后首帧直接放行。
+`--mapping-hz` 是建图选帧频率上限，限频跳过的帧不计入错误或队列丢帧。
 
 ### 里程计与深度图匹配
 
 - 实时采集以首个有效帧对的主机单调时钟接收时刻为基准，对两路测量时间加同一个偏移。这样保留了彩色和深度帧的时间差。回放沿用文件中的共同时间轴。外部定位源须在采集端完成时钟对齐。
 - `Odometry` 保存最近 100 个机体状态。给定深度图测量时间，优先取时间完全相等的有效样本，否则在两帧有效位姿间做位置线性插值和姿态 SLERP。相邻帧间隔上限由里程计 YAML 的 `max_interpolation_gap_sec` 控制，默认 0.05 秒。缺速度不影响建图。
-- `MappingWorker` 最多保留 10 帧深度图。匹配不到就等待新数据，不外推，不按等待时长丢帧。队满时淘汰最旧帧。回放结束、换世界系或停止时清理剩余帧。`mapping_queue_dropped` 包含这些清理计数。快照年龄始终从深度图接收时刻计算。
+- `MappingWorker` 最多保留 10 帧深度图。优先取最新可匹配帧，丢弃更旧帧，保留更新的待匹配帧。匹配不到就等待新数据，不外推，不按等待时长丢帧。队满时淘汰最旧帧。停止或世界系失效时清理剩余帧。建立新世界系时保留测量时间不早于首个位姿的帧。`mapping_queue_dropped` 包含这些清理计数。快照年龄始终从深度图接收时刻计算。
 - ORB 适配器用 `T_W_B = T_W_C * T_C_B` 求机体状态。建图使用同一份标定的逆变换 `T_B_C`，按 `T_W_C = T_W_B * T_B_C` 恢复深度相机位姿。
 - 短暂丢失和同源跳变只中断插值，保留原地图。换世界系时递增 `world_id`，清理旧帧并使旧快照失效。新世界的首个匹配帧触发地图重建。
-- 其他适配器按时间顺序调用 `odometry.update(state)`，随后调用 `mapping.notifyOdometry()`。深度输入单独调用 `mapping.submit(frame)`。换系时先调用 `mapping.resetWorld(new_id)`，新状态和深度帧均填写该编号。旧快照格式的来源标记可作为第二个参数传入。
+- 其他适配器按时间顺序调用 `odometry.update(state)`，随后调用 `mapping.notifyOdometry()`。深度输入单独调用 `mapping.submit(frame)`。换系时先调用 `mapping.resetWorld(new_id, source, state.capture_sec)`，只在里程计状态中填写新编号。
 
 ## 实时相机后端
 
 `run_ego_occupancy.sh` 在线默认使用 Orbbec SV1301S_U3 的 60 Hz Rectified 配置，
-建图提交上限为 `--mapping-hz 20`。可以显式传 `--camera-backend orbbec`（也接受 `--camera-end orbbec`），
+建图选帧上限为 `--mapping-hz 20`。可以显式传 `--camera-backend orbbec`（也接受 `--camera-end orbbec`），
 脚本会自动选相应 YAML。`--camera` 和 `--mapping-hz` 可覆盖默认值；
 使用 RealSense 时传 `--camera-backend realsense`。
 
@@ -206,16 +215,16 @@ RealSense 保存为 `rgbd/D435i.yaml`。运行目录根部另有通用备份 `ca
 
 | 目录 | 主要职责／文件 |
 |---|---|
-| `src/plan_env` | `map`：概率占据、Free/Occupied/Unknown、只读快照；`io`：地图保存加载 |
+| `src/plan_env` | `worker` 建图线程、`depth` 深度投影、`map` 占据更新与快照、`io` 地图读写 |
 | `src/odometry` | 机体状态缓存与按测量时间插值 |
-| `src/sensor_io` | `depth`、`worker`、`current_frame`、`live_source`：深度输入、建图线程、RGB画面和实时采集 |
+| `src/camera` | 相机 SDK 后端、标定、实时采集、RGB-D 帧分发与录制 |
 | `src/orb_adapter` | ORB 跟踪、桥接、机体位姿和速度估计、世界系切换、跟踪日志 |
 | `src/bspline` | `bspline`、`polynomial_traj`：轨迹数学 |
 | `src/planner_common` | `planning_types`、`planning_request`、`planning_config`、`seed_builder` |
 | `src/path_searching` | `planning_map_view`：机体外廓查询；`astar`：碰撞段路径搜索 |
 | `src/bspline_opt` | `collision_constraints`、`rebound_optimizer`：约束构造和优化 |
 | `src/plan_manage` | `planner_core`、`trajectory_validator`、`planning_fsm`、`planning_runtime` |
-| `src/visualization` | `display`、`display_color`、`planning_layer`：地图／RGB／轨迹显示 |
+| `src/visualization` | `current_frame` 当前帧缓存、地图与 RGB 画面显示、规划轨迹图层 |
 | `apps` | 五个用户程序入口；`support`负责应用选项、规划结果IO与在线装配 |
 | `config` | 占据配置、规划配置；`tasks`内为人工任务示例，不代表真实场景坐标 |
 | `tests` | 按模块归类的正式回归；`support`内为公共夹具；`integration`为CLI和在线装配验收 |
@@ -229,12 +238,15 @@ RealSense 保存为 `rgbd/D435i.yaml`。运行目录根部另有通用备份 `ca
 
 ```mermaid
 flowchart TD
-  Sensor[Orbbec / D435i / RGB-D 回放] --> SLAM[ORB-SLAM3]
+  Camera[camera / Orbbec 或 D435i] --> App[apps / rgbd_map]
+  Replay[RGB-D 回放] --> App
+  App -->|RGB-D| SLAM[ORB-SLAM3]
   SLAM --> Adapter[orb_adapter / OrbAdapter]
   Adapter --> Odometry[机体状态缓存]
-  Odometry --> Input[sensor_io / MappingWorker]
-  Sensor -->|深度图与测量时间| Input
-  Input --> Map[plan_env / MapReader只读快照]
+  Odometry --> Input[plan_env / MappingWorker]
+  Camera -->|实时深度回调| Input
+  Replay -->|回放深度| Input
+  Input -->|限频、匹配与融合| Map[plan_env / MapReader只读快照]
   Map --> Search[path_searching]
   Math[bspline + planner_common] --> Search
   Search --> Opt[bspline_opt]
