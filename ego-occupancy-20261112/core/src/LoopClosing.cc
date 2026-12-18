@@ -1,4 +1,5 @@
 #include "pose_bridge.h"
+#include "../../src/common/thread_name.h"
 /**
 * This file is part of ORB-SLAM3
 *
@@ -2274,6 +2275,7 @@ void LoopClosing::ResetIfRequested()
 
 void LoopClosing::RunGlobalBundleAdjustment(Map* pActiveMap, unsigned long nLoopKF)
 {  
+    ego::nameThread("orb-global-ba");
     Verbose::PrintMess("Starting Global Bundle Adjustment", Verbose::VERBOSITY_NORMAL);
 
 #ifdef REGISTER_TIMES

@@ -14,6 +14,7 @@ mapping_hz=''
 odometry_config="$tool_root/config/odometry-front-camera.yaml"
 dataset=''
 check=false
+cpu_log=false
 viewer=true
 forward=()
 while [ "$#" -gt 0 ]; do
@@ -34,13 +35,15 @@ while [ "$#" -gt 0 ]; do
                 --odometry-config) odometry_config=$1 ;;
             esac
             ;;
+        --cpu-log) cpu_log=true ;;
         --check) check=true ;;
         --no-viewer) viewer=false; forward+=("$1") ;;
         --live) ;; # Default mode; dataset switches to replay.
         --help|-h)
-            printf '%s\n' 'Orbbec live defaults: SV1301S_U3 60 fps Rectified YAML and --mapping-hz 20.' \
+            printf '%s\n' 'Orbbec live defaults: SV1301S_U3 60 fps Rectified YAML and --mapping-hz 0 (unlimited).' \
                 'Odometry defaults to config/odometry-front-camera.yaml (body axes: forward, left, up).' \
                 'Use --camera-backend (or --camera-end), --camera, --mapping-hz, and --odometry-config to override.'
+            printf '%s\n' '--cpu-log samples thread, process and system CPU once per second in RUN_DIR/cpu.csv.'
             exec "$binary" --help
             ;;
         *) forward+=("$1") ;;
@@ -54,7 +57,7 @@ if [ -z "$dataset" ]; then
     case "$camera_backend" in
         orbbec)
             default_camera="$tool_root/config/cameras/SV1301S_U3_RGBD_640x480_60fps_rectified.yaml"
-            mapping_hz=${mapping_hz:-20}
+            mapping_hz=${mapping_hz:-0}
             ;;
         realsense) ;;
         *)
@@ -91,8 +94,18 @@ mkdir "$run_dir"
 printf 'DATA_DIR=%s\nRUN_DIR=%s\n' "$output" "$run_dir"
 printf '%q ' "$binary" "${args[@]}" > "$run_dir/command.txt"
 printf '\n' >> "$run_dir/command.txt"
+run_mapper() {
+    if [ "$cpu_log" = true ]; then
+        # 管道左侧的 Bash 进程随后 exec 为建图程序，两者 PID 相同。
+        local mapper_pid=$BASHPID
+        printf 'CPU_LOG=%s/cpu.csv PID=%s\n' "$run_dir" "$mapper_pid"
+        python3 "$tool_root/scripts/monitor_cpu.py" "$mapper_pid" "$run_dir" </dev/null &
+    fi
+    exec "$binary" "${args[@]}"
+}
+
 set +e
-"$binary" "${args[@]}" 2>&1 | tee -i "$run_dir/run.log"
+run_mapper 2>&1 | tee -i "$run_dir/run.log"
 code=${PIPESTATUS[0]}
 printf '%s\n' "$code" > "$run_dir/exit-code.txt"
 exit "$code"

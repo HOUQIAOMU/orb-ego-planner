@@ -11,7 +11,7 @@ std::string usage() {
          "--output NEW_DIR (--dataset DATA_DIR | --live --lock-root DIR) [--check] "
          "[--no-viewer] [--max-frames N] [--max-seconds S] [--stride N] "
          "[--odometry-config YAML] [--planning-config YAML --plan-start static|odometry "
-         "--probe-start-m M --probe-goal-m M] [--mission-config YAML] [--hand] [--mapping-hz HZ] [--warmup "
+         "--probe-start-m M --probe-goal-m M] [--mission-config YAML] [--hand] [--mapping-hz HZ (0 disables depth rate limit)] [--warmup "
          "N] [--record-hz HZ (live; 0 disables recording)] [--camera-backend realsense|orbbec] [--orbbec-timing] [--serial SERIAL] [--display-color depth|axis|flat]";
 }
 
@@ -128,7 +128,7 @@ Options parseOptions(const std::vector<std::string>& arguments) {
       options.max_seconds < 0 ||
       (options.display_color != "depth" && options.display_color != "axis" &&
        options.display_color != "flat") ||
-      options.mapping_hz <= 0 || options.mapping_hz > 120 || (!options.live && backend_selected) ||
+      options.mapping_hz < 0 || options.mapping_hz > 120 || (!options.live && backend_selected) ||
       (options.record_hz && (!options.live || *options.record_hz < 0 || *options.record_hz > 90)) ||
       (options.live && options.lock_root.empty())) {
     throw std::invalid_argument("invalid mode, paths or limits; " + usage());

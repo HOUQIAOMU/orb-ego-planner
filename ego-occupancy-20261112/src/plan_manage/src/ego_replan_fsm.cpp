@@ -1,3 +1,4 @@
+#include "../../common/thread_name.h"
 #include <ego_planner/ego_replan_fsm.h>
 
 #include <algorithm>
@@ -435,6 +436,7 @@ struct EGOReplanFSM::Impl {
   }
 
   void plannerLoop() {
+    ego::nameThread("plan-replan");
     try {
       auto next_fsm = Clock::now(), next_safety = next_fsm;
       while (!finish) {
@@ -457,6 +459,7 @@ struct EGOReplanFSM::Impl {
   }
 
   void sampleLoop() {
+    ego::nameThread("plan-sample");
     try {
       while (!finish) {
         const auto next = Clock::now() + std::chrono::milliseconds(10);
@@ -477,6 +480,7 @@ struct EGOReplanFSM::Impl {
   }
 
   void outputLoop() {
+    ego::nameThread("plan-output");
     try {
       for (;;) {
         RuntimeEvent event;

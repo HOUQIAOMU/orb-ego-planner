@@ -1,3 +1,4 @@
+#include "../../common/thread_name.h"
 #include <ego_planner/planning_runtime.h>
 
 #include <algorithm>
@@ -564,6 +565,7 @@ struct PlanningRuntime::Impl {
 
   // 执行 worker 循环并合并重复状态日志，捕获异常后撤销任务。
   void Run() {
+    ego::nameThread("plan-static");
     try {
       std::string last_reason;
       while (!finish) {

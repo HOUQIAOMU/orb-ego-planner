@@ -1,3 +1,4 @@
+#include "../../common/thread_name.h"
 #include <ego_occupancy/worker.h>
 
 #include <cmath>
@@ -105,6 +106,7 @@ struct MappingWorker::Impl {
   }
 
   void Run() {
+    ego::nameThread("map-fusion");
     try {
       for (;;) {
         DepthFrame frame;

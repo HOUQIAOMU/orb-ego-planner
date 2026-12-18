@@ -1,4 +1,5 @@
 // 应用入口负责模块装配、逐帧分发和有序退出。
+#include "../src/common/thread_name.h"
 #include "live_dispatch.h"
 #include "live_source.h"
 #include "run_config.h"
@@ -135,6 +136,8 @@ int Run(int argc, char** argv) {
     live = std::make_unique<LiveSource>(config.capture, config.camera, config.fps, submitDepth);
   }
 
+  // TrackRGBD 同步运行在应用主线程上。
+  ego::nameThread("orb-track");
   RunReport report;
   std::string failure;
   const auto checkWorkersAndReport = [&] {

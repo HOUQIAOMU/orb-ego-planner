@@ -1,6 +1,7 @@
 #pragma once
 
 #include "capture_common.h"
+#include "../../common/thread_name.h"
 
 #include <cstdio>
 #include <sstream>
@@ -64,6 +65,7 @@ class OrbbecTimingLog {
                "color_index,color_device_us,color_host_us,depth_index,depth_device_us,depth_host_us,"
                "color_minus_depth_host_us\n", stderr);
     consumer_ = std::thread([this] {
+      ego::nameThread("cam-timing");
       TimingEvent event;
       while (!events_.finished()) {
         if (events_.pop_for(event, std::chrono::milliseconds(100))) {

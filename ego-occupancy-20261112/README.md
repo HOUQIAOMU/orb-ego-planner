@@ -59,6 +59,25 @@ bash scripts/run_ego_planner_validation.sh
 
 `build_ego_online_static.sh` 是完整构建加 CTest 的兼容入口。完整构建和在线预览共用 `build/release/bin/ego-rgbd-map`；普通建图不传规划参数时不启用在线规划。
 
+## 记录线程 CPU 占用率
+
+在板端项目根目录 `/home/lckfb/orb-slam3` 运行以下任意一条命令。每次启动独立记录，程序退出后自动停止采样。
+
+```bash
+# ORB 定位、建图和动态规划
+bash scripts/run_ego_replanning.sh --cpu-log --max-seconds 60
+# ORB 定位和建图
+bash scripts/run_ego_occupancy.sh --cpu-log --max-seconds 60
+```
+
+终端打印的 `CPU_LOG` 指向该次 `RUN_DIR/cpu.csv`。每秒采样一次，每个线程一行。
+
+- `pid`、`tid` 为进程和线程编号。`role` 按 `run.log` 的 `THREAD_NAME` 对应到实际线程入口。第三方线程可能继承同名的 `comm`，未登记时 `role` 留空。
+- `orb-track` 是执行跟踪的主线程，`orb-local-map`、`orb-loop-close`、`orb-global-ba` 分别执行 ORB 局部建图、回环检测、全局 BA。全局 BA 按需启动。占据建图为 `map-fusion`。
+- `cam-capture`、`cam-record`、`cam-timing` 分别负责采集、录制、相机时序日志。`map-display` 负责显示。`plan-replan`、`plan-sample`、`plan-output` 分别负责重规划、采样和输出，静态规划为 `plan-static`。
+- `thread_pct` 和 `process_pct` 以单核为 100%，首次观测某个线程时缺少上次计数，线程占用留空。`system_pct` 以整机为 100%。同一采样时刻的进程和整机占用只统计一次。`last_cpu` 为最近运行的核编号。
+- `monotonic_ns` 是采样区间结束时间，`interval_ms` 是区间长度。实时实验按 `summary.yml` 的起止时间筛选，可与 `mapping.csv` 的 `completed_monotonic_ns` 对齐。短于一次采样的线程可能只出现在 `run.log`。
+
 ## 动态规划启动
 
 在板端运行 `bash /home/lckfb/orb-slam3/scripts/run_ego_replanning.sh`。
@@ -151,7 +170,7 @@ bash scripts/run_ego_occupancy.sh \
 实时采集线程在校验图像和对齐时间戳后，先通过回调提交深度图，再向跟踪和录制队列分发 RGB-D 帧。
 跟踪队列即使覆盖旧帧，也不影响已经入队的深度图。回放按相同顺序先提交深度图，再调用 ORB。
 深度队列只持有只读的 OpenCV 图像引用、深度测量时间、采集编号和接收时刻。世界系由匹配到的里程计确定。
-建图线程在匹配里程计之前，按深度图测量时间对新帧限频。
+当 `--mapping-hz` 为正时，建图线程在匹配里程计之前，按深度图测量时间对新帧限频。
 已通过限频、仍在等待里程计的帧不会重复筛选。换世界系后首帧直接放行。
 `--mapping-hz` 是建图选帧频率上限，限频跳过的帧不计入错误或队列丢帧。
 
@@ -167,7 +186,7 @@ bash scripts/run_ego_occupancy.sh \
 ## 实时相机后端
 
 `run_ego_occupancy.sh` 在线默认使用 Orbbec SV1301S_U3 的 60 Hz Rectified 配置，
-建图选帧上限为 `--mapping-hz 20`。可以显式传 `--camera-backend orbbec`（也接受 `--camera-end orbbec`），
+默认传入 `--mapping-hz 0` 关闭深度选帧限频，仍选最新可匹配帧。传 `--mapping-hz 20` 可恢复 20 Hz 对照设置。可以显式传 `--camera-backend orbbec`（也接受 `--camera-end orbbec`），
 脚本会自动选相应 YAML。`--camera` 和 `--mapping-hz` 可覆盖默认值；
 使用 RealSense 时传 `--camera-backend realsense`。
 

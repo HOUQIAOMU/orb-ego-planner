@@ -1,3 +1,4 @@
+#include "../../common/thread_name.h"
 #include <ego_occupancy/display.h>
 #include <pangolin/pangolin.h>
 
@@ -201,6 +202,7 @@ struct OccupancyDisplay::Impl {
   }
 
   void Run() {
+    ego::nameThread("map-display");
     try {
       constexpr int kWidth = 1280;
       constexpr int kHeight = 800;

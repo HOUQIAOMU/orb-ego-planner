@@ -88,6 +88,15 @@ int main() {
     const std::vector<std::string> live_args{
         "--live", "--camera-backend", "orbbec", "--lock-root", "/locks",
         "--vocabulary", "v", "--camera", "c", "--map-config", "m", "--output", "o"};
+    auto mappingArgs = live_args;
+    mappingArgs.insert(mappingArgs.end(), {"--mapping-hz", "0"});
+    CHECK(parseOptions(mappingArgs).mapping_hz == 0);
+    mappingArgs.back() = "20";
+    CHECK(parseOptions(mappingArgs).mapping_hz == 20);
+    for (const char* rate : {"-1", "nan", "121"}) {
+      mappingArgs.back() = rate;
+      ExpectFailure([&] { parseOptions(mappingArgs); });
+    }
     auto timingArgs = live_args;
     timingArgs.emplace_back("--orbbec-timing");
     CHECK(parseOptions(timingArgs).orbbec_timing);

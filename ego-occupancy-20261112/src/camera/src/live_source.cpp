@@ -1,3 +1,4 @@
+#include "../../common/thread_name.h"
 #include "live_source.h"
 
 #include "capture_backend.h"
@@ -150,6 +151,7 @@ struct LiveSource::Impl {
   }
 
   void CaptureLoop() {
+    ego::nameThread("cam-capture");
     try {
       const double max_pair_skew_sec = options.camera_backend == CameraBackend::Orbbec
                                            ? ego_camera::kMaxRgbdPairSkewSec
@@ -258,6 +260,7 @@ struct LiveSource::Impl {
   }
 
   void RecordLoop() {
+    ego::nameThread("cam-record");
     try {
       ego_camera::FramePtr frame;
       while (dispatch.nextRecording(frame, std::chrono::milliseconds(100)) ||
